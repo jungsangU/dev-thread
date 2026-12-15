@@ -1,0 +1,9 @@
+#!/usr/bin/env python3
+"""Local checkout launcher. Use Python >=3.11 or the installed entry point."""
+import sys
+if sys.version_info < (3, 11):
+    sys.exit('DevThread requires Python >=3.11; run python3.11 devthread or activate .venv.')
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent / 'src'))
+from devthread.cli import main
+sys.exit(main())

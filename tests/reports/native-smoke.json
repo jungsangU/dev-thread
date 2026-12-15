@@ -1,0 +1,18 @@
+[
+  {
+    "agent": "codex",
+    "result": "NOT_VERIFIED",
+    "exit_code": 1,
+    "reason": "Execution environment denied native CLI filesystem access",
+    "registered_works": 0,
+    "scope": "registration only; not development E2E"
+  },
+  {
+    "agent": "claude",
+    "result": "NOT_VERIFIED",
+    "exit_code": 1,
+    "reason": "Native CLI authentication unavailable",
+    "registered_works": 0,
+    "scope": "registration only; not development E2E"
+  }
+]
