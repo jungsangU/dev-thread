@@ -1,0 +1,67 @@
+"""Install the project-scoped DevThread entry point in native agent skill directories."""
+from .core import Error, atomic
+import hashlib
+
+SKILL_DIRS = {'AGENTS.md': '.agents', 'CLAUDE.md': '.claude'}
+SKILL = """---
+name: dev-thread
+description: Initialize DevThread and manage project Work Records. Use for explicit init, work registration, status, managed execution, resume, Monitor, or Team requests.
+---
+
+# DevThread
+
+Use the current application project root and its installed `{command}` executable.
+Keep ordinary direct development requests direct. Activate managed work when the user asks for it.
+
+- For `init`, run `{command} init` and report the actual storage mode. Run `{command} context discover` and reuse existing context via `context show`. In a brownfield project, read the relevant existing docs and entry points with a bounded discovery pass. Save reviewed areas with `context save AREA --stdin` using summary, refs, and paths. Leave unsupported areas unknown. In greenfield, record only established facts. Do not start a task or generate work records during init.
+- For task registration, translate the user's intent into a Work Record and save it through the Core. Registration ends when a record has been saved.
+- For work status, read the current records and report the requested items, their state and scope.
+- For managed execution or resume, follow the project guide at `.devthread/agent-guide.md`. Read the latest revision, check dependencies and overlap with active work, then obtain the claim or resume result before changing code. Ask only when selection or actual previous-session state cannot be determined.
+- For multiple or all pending tasks, run `{command} work plan ID ...` or `{command} work plan --all-pending`. Check the affected component and API contracts in the source, not only declared paths. Sequence overlapping or uncertain work, use native parallelism for independently reviewed work where available, and claim each execution unit just before it starts. Recheck expanded scope and verify every Work Record separately.
+- For Monitor or Team, use `{command} monitor` or `{command} team`. Report recorded status as such.
+- Run command and JSON steps yourself. Show the user decisions, results and actionable errors in natural language.
+"""
+
+
+def skill_paths(project, entries):
+    for entry in entries:
+        directory = SKILL_DIRS.get(entry['path'])
+        if directory:
+            yield project.root / directory / 'skills/dev-thread/SKILL.md'
+
+
+def sync_skills(project, manifest, *, apply=True):
+    """Validate all skill destinations before updating any of them."""
+    old = manifest.get('skills', {})
+    content = SKILL.format(command=manifest['command']).encode()
+    digest = hashlib.sha256(content).hexdigest()
+    pending = []
+    for path in skill_paths(project, manifest['files']):
+        relative = path.relative_to(project.root).as_posix()
+        if any(parent.is_symlink() for parent in (path, *path.parents) if parent.is_relative_to(project.root)):
+            raise Error('PATH', 'Skill symlink preserved: ' + relative)
+        if path.exists() and hashlib.sha256(path.read_bytes()).hexdigest() not in (old.get(relative), digest):
+            raise Error('CONFIG', 'Existing skill preserved: ' + relative)
+        pending.append((path, relative))
+    if apply:
+        for path, _ in pending:
+            if not path.exists() or path.read_bytes() != content:
+                atomic(path, content.decode(), raw=True)
+        manifest['skills'] = {relative: digest for _, relative in pending}
+
+
+def remove_skills(project, manifest):
+    preserved = []
+    for path in skill_paths(project, manifest['files']):
+        relative = path.relative_to(project.root).as_posix()
+        expected = manifest.get('skills', {}).get(relative)
+        if not expected:
+            continue
+        if any(parent.is_symlink() for parent in (path, *path.parents) if parent.is_relative_to(project.root)):
+            preserved.append(relative)
+        elif path.exists():
+            if hashlib.sha256(path.read_bytes()).hexdigest() == expected:
+                path.unlink()
+            else:
+                preserved.append(relative)
+    return preserved

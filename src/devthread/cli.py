@@ -6,6 +6,8 @@ from pathlib import Path
 from .core import Project, Error, add, decode, quality, transition, identifier
 from .install import init, uninstall
 from . import __version__
+from .views import work_view, render
+from . import context, parallel
 
 
 def parser():
@@ -15,13 +17,30 @@ def parser():
     subs = result.add_subparsers(dest='command', required=True)
     setup = subs.add_parser('init', help='Configure project-local instructions; never overwrite user settings')
     setup.add_argument('--remote', default='origin')
-    setup.add_argument('--agent', choices=['codex', 'claude', 'both'], default='both')
-    setup.add_argument('--share-work', action='store_true', help='Authorize automatic commits/pushes of Work Records only')
+    setup.add_argument('--agent', choices=['codex', 'claude', 'both'])
+    sharing = setup.add_mutually_exclusive_group()
+    sharing.add_argument('--share-work', action='store_true', default=None, help='Authorize automatic commits/pushes of Work Records only')
+    sharing.add_argument('--no-share-work', action='store_false', dest='share_work')
     subs.add_parser('uninstall')
     subs.add_parser('doctor')
+    for name, help_text in [('monitor', 'Show recorded project work'), ('team', 'Show the shared Git work board')]:
+        view = subs.add_parser(name, help=help_text)
+        view.add_argument('--cached', action='store_true')
+        view.add_argument('--json', action='store_true')
+        view.add_argument('--web', action='store_true', help='Start the authenticated loopback view')
+        view.add_argument('--port', type=int, default=0)
+    ctx = subs.add_parser('context').add_subparsers(dest='action', required=True)
+    ctx.add_parser('discover')
+    ctx.add_parser('show').add_argument('area', choices=context.AREAS, nargs='?')
+    save_context = ctx.add_parser('save')
+    save_context.add_argument('area', choices=context.AREAS)
+    save_context.add_argument('--stdin', action='store_true', required=True)
     work = subs.add_parser('work').add_subparsers(dest='action', required=True)
     work.add_parser('add', help='JSON: title, requirements:{purpose,items:[],acceptance:[]}').add_argument('--stdin', action='store_true', required=True)
     work.add_parser('list').add_argument('--cached', action='store_true')
+    selection = work.add_parser('plan')
+    selection.add_argument('ids', nargs='*')
+    selection.add_argument('--all-pending', action='store_true')
     for name in ('show', 'resolve', 'flush'):
         p = work.add_parser(name)
         p.add_argument('id')
@@ -38,17 +57,49 @@ def parser():
 
 def execute(args):
     if args.command == 'init':
-        return init(args.project, args.remote, ['codex', 'claude'] if args.agent == 'both' else [args.agent], args.share_work)
+        agent = args.agent
+        share = args.share_work
+        if sys.stdin.isatty() and not (Path(args.project) / '.devthread/installation.json').exists():
+            if agent is None:
+                agent = input('사용할 Agent [1 Codex / 2 Claude / 3 둘 다, 기본 3]: ').strip() or '3'
+                agent = {'1': 'codex', '2': 'claude', '3': 'both'}.get(agent, agent)
+                if agent not in ('codex', 'claude', 'both'):
+                    raise Error('INVALID', 'Agent는 1, 2, 3 중 선택하세요')
+            if share is None:
+                print('Work 내역만 자동 Commit·Push합니다. 소스코드는 자동 공유하지 않습니다.')
+                answer = input('Work 자동 공유를 허용할까요? [Y/n]: ').strip().lower()
+                if answer not in ('', 'y', 'yes', 'n', 'no'):
+                    raise Error('INVALID', 'y 또는 n을 입력하세요')
+                share = answer in ('', 'y', 'yes')
+        agent = agent or 'both'
+        return init(args.project, args.remote, ['codex', 'claude'] if agent == 'both' else [agent], share is True)
     if args.command == 'uninstall':
         return uninstall(args.project)
     project = Project(args.project)
+    if args.command in ('monitor', 'team'):
+        if args.web:
+            from .dashboard import serve
+            return serve(project, team=args.command == 'team', port=args.port)
+        return work_view(project, team=args.command == 'team', cached=args.cached)
     if args.command == 'doctor':
         config = project.config()
         return {'version': __version__, 'python': sys.version.split()[0], 'owner': project.owner(),
-                'share_work': config['share_work'], 'monitor': 'not installed', 'team': 'not installed',
+                'work_storage': project.storage_mode(config),
+                'share_work': config['share_work'], 'monitor': 'work_view', 'team': 'shared_git_work_view',
                 'native_hooks': 'UNKNOWN', 'platform': sys.platform}
+    if args.command == 'context':
+        project.config()
+        if args.action == 'discover':
+            return context.candidates(project)
+        if args.action == 'show':
+            return context.inspect(project, args.area)
+        return context.save(project, args.area, decode(sys.stdin.read(1024 * 1024 + 1)))
     if args.command == 'quality':
         return quality(project, args.id, args.session)
+    if args.action == 'plan':
+        if bool(args.ids) == args.all_pending:
+            raise Error('INVALID', 'Provide work IDs or --all-pending')
+        return parallel.plan(project, args.ids, all_pending=args.all_pending)
     store = project.store()
     if args.action == 'list':
         return store.list(args.cached)
@@ -75,7 +126,12 @@ def main(argv=None):
     args = parser().parse_args(argv)
     try:
         value = execute(args)
-        print(json.dumps({'ok': True, 'result': value}, ensure_ascii=False))
+        if args.command in ('monitor', 'team') and args.web:
+            return 0
+        if args.command in ('monitor', 'team') and not args.json:
+            print(render(value))
+        else:
+            print(json.dumps({'ok': True, 'result': value}, ensure_ascii=False))
         return 0
     except Error as exc:
         print(json.dumps({'ok': False, 'error': exc.code, 'message': exc.message}, ensure_ascii=False), file=sys.stderr)

@@ -6,6 +6,7 @@
 | --- | --- |
 | [architecture.md](architecture.md) | 제품 구성·현재 책임·Phase 경계 |
 | [contracts.md](contracts.md) | 현재 Work/Git/Owner/검증·CLI 계약 |
+| [coverage.md](coverage.md) | 전체 지시서 1–29절과 후속 변경 추적 |
 | [validation.md](validation.md) | 실제 실행 결과·제약·미검증·다음 범위 |
 | [foundation-review.md](foundation-review.md) | 승인 전 실제 자산 분석과 전체 제품 설계안의 역사적 원본 |
 | [../../README.md](../../README.md) | 설치·사용 안내 |
