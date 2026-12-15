@@ -1,0 +1,485 @@
+"""Work contracts and isolated Git storage. Independently written for DevThread."""
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from uuid import UUID
+import hashlib
+import json
+import os
+import secrets
+import subprocess
+import time
+import yaml
+
+BRANCH = 'refs/heads/devthread/work'
+LIMIT = 1024 * 1024
+
+class Error(Exception):
+    def __init__(self, code, message):
+        self.code, self.message = code, message
+        super().__init__(message)
+
+class Loader(yaml.SafeLoader):
+    pass
+
+def pairs(loader, node):
+    result = {}
+    for key, value in node.value:
+        key = loader.construct_object(key)
+        if not isinstance(key, str) or key in result:
+            raise Error('INVALID', 'Duplicate or non-string key')
+        result[key] = loader.construct_object(value)
+    return result
+Loader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, pairs)
+
+def decode(raw):
+    if len(raw.encode()) > LIMIT:
+        raise Error('INVALID', 'Input exceeds 1 MiB')
+    try:
+        value = yaml.load(raw, Loader=Loader)
+    except (yaml.YAMLError, RecursionError) as exc:
+        raise Error('INVALID', 'Invalid YAML/JSON') from exc
+    if not isinstance(value, dict):
+        raise Error('INVALID', 'An object is required')
+    return value
+
+def now():
+    return datetime.now(timezone.utc).isoformat()
+
+def uuid7():
+    return str(UUID(int=(time.time_ns() // 1_000_000 << 80) | (7 << 76) |
+                    (secrets.randbits(12) << 64) | (2 << 62) | secrets.randbits(62)))
+
+def identifier(value):
+    try:
+        parsed = UUID(value)
+        if str(parsed) != value or parsed.version != 7:
+            raise ValueError()
+    except (ValueError, TypeError, AttributeError):
+        raise Error('INVALID', 'Canonical UUIDv7 required')
+    return value
+
+def text(value, name):
+    if not isinstance(value, str) or not value.strip():
+        raise Error('INVALID', name + ' must be nonempty text')
+    return value
+
+def dump(value):
+    return yaml.safe_dump(value, allow_unicode=True, sort_keys=False)
+
+def digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=True).encode()).hexdigest()
+
+def atomic(path, value):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_name(path.name + '.' + secrets.token_hex(6))
+    try:
+        with temp.open('x') as stream:
+            os.chmod(temp, 0o600)
+            json.dump(value, stream, ensure_ascii=True)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temp, path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+@contextmanager
+def lock(path):
+    import fcntl
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open('a') as stream:
+        fcntl.flock(stream, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(stream, fcntl.LOCK_UN)
+
+def git(cwd, *args, input=None, check=True, env=None):
+    try:
+        result = subprocess.run(['git', '-C', str(cwd), *args], input=input,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                timeout=30, env=env)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise Error('GIT_UNAVAILABLE', 'Git unavailable or timed out') from exc
+    if check and result.returncode:
+        # Credentials/remote paths can occur in Git stderr; never return it as shared data.
+        raise Error('GIT_FAILED', 'Git operation failed: ' + args[0])
+    return result
+
+def validate(work):
+    identifier(work.get('id'))
+    if work.get('schema_version') != 1 or type(work.get('revision')) is not int or work['revision'] < 1:
+        raise Error('INVALID', 'Unsupported schema or revision')
+    for name in ('title', 'created_by', 'created_at'):
+        text(work.get(name), name)
+    requirements = work.get('requirements', {})
+    if not isinstance(requirements, dict):
+        raise Error('INVALID', 'requirements must be an object')
+    text(requirements.get('purpose'), 'purpose')
+    for field in ('items', 'acceptance'):
+        values = requirements.get(field)
+        if not isinstance(values, list) or not values:
+            raise Error('INVALID', field + ' must be a nonempty list')
+        for value in values:
+            text(value, field)
+    if work.get('status') not in ('pending', 'in_progress', 'suspended', 'completed', 'cancelled'):
+        raise Error('INVALID', 'Unknown work state')
+    if work['status'] in ('in_progress', 'suspended', 'completed'):
+        text(work.get('ownership', {}).get('owner'), 'owner')
+    return work
+
+class Project:
+    def __init__(self, root):
+        self.root = Path(git(root, 'rev-parse', '--show-toplevel').stdout.decode().strip()).resolve()
+        common = Path(git(self.root, 'rev-parse', '--git-common-dir').stdout.decode().strip())
+        self.runtime = (self.root / common).resolve() / 'devthread'
+        self.runtime.mkdir(parents=True, exist_ok=True)
+        self.config_path = self.root / '.devthread/config.yaml'
+
+    def config(self):
+        if not self.config_path.is_file():
+            raise Error('NOT_INITIALIZED', 'Run devthread init first')
+        value = decode(self.config_path.read_text())
+        if value.get('schema_version') != 1:
+            raise Error('CONFIG', 'Unsupported config schema')
+        return value
+
+    def owner(self):
+        return text(git(self.root, 'config', 'user.name', check=False).stdout.decode().strip(), 'git user.name')
+
+    def store(self):
+        config = self.config()
+        if config.get('share_work') is not True:
+            raise Error('CONFIG', 'Work sharing is not authorized; Direct Development remains available')
+        remote = git(self.root, 'remote', 'get-url', config['remote']).stdout.decode().strip()
+        if not remote:
+            raise Error('REMOTE', 'A configured remote is required for Managed Development')
+        if not (':' in remote or remote.startswith('/')):
+            remote = str((self.root / remote).resolve())
+        path = self.runtime / 'store.git'
+        if not path.exists():
+            git(self.root, 'init', '--bare', str(path))
+        return Store(self, path, remote)
+
+class Store:
+    def __init__(self, project, path, remote):
+        self.project, self.path, self.remote = project, path, remote
+
+    def command(self, *args, **kwargs):
+        return git(self.path, *args, **kwargs)
+
+    def sync(self):
+        with lock(self.project.runtime / 'fetch.lock'):
+            return self._sync()
+
+    def _sync(self):
+        result = self.command('ls-remote', '--exit-code', self.remote, BRANCH, check=False)
+        if result.returncode == 2:
+            if self.command('rev-parse', '--verify', 'refs/devthread/remote', check=False).returncode == 0:
+                raise Error('HISTORY_CHANGED', 'Shared work branch was deleted')
+            return None
+        if result.returncode:
+            raise Error('OFFLINE', 'Cannot sync shared work branch')
+        previous = self.command('rev-parse', '--verify', 'refs/devthread/remote', check=False)
+        try:
+            self.command('fetch', '--no-tags', self.remote, BRANCH + ':refs/devthread/incoming')
+        except Error as exc:
+            raise Error('OFFLINE', 'Cannot fetch shared work branch') from exc
+        tip = self.command('rev-parse', 'refs/devthread/incoming').stdout.decode().strip()
+        if previous.returncode == 0 and self.command('merge-base', '--is-ancestor', previous.stdout.decode().strip(), tip, check=False).returncode:
+            raise Error('HISTORY_CHANGED', 'Shared work history was rewritten')
+        self.command('update-ref', 'refs/devthread/remote', tip)
+        atomic(self.project.runtime / 'last-sync.json', {'tip': tip, 'at': now()})
+        return tip
+
+    def read(self, tip, work_id):
+        identifier(work_id)
+        if not tip:
+            raise Error('NOT_FOUND', 'Work not found')
+        result = self.command('show', tip + ':works/' + work_id + '.yaml', check=False)
+        if result.returncode:
+            raise Error('NOT_FOUND', 'Work not found')
+        return validate(decode(result.stdout.decode()))
+
+    def list(self, cached=False):
+        if cached:
+            result = self.command('rev-parse', '--verify', 'refs/devthread/remote', check=False)
+            tip = result.stdout.decode().strip() if result.returncode == 0 else None
+        else:
+            tip = self.sync()
+        if not tip:
+            return {'cached': cached, 'tip': tip, 'works': []}
+        paths = self.command('ls-tree', '-r', '--name-only', tip).stdout.decode().splitlines()
+        works = [self.read(tip, Path(p).stem) for p in paths if p.startswith('works/') and p.endswith('.yaml')]
+        return {'cached': cached, 'tip': tip, 'works': works}
+
+    def mutate(self, work_id, expected, update):
+        identifier(work_id)
+        with lock(self.project.runtime / 'store.lock'):
+            journal_path = self.project.runtime / 'operations' / (work_id + '.json')
+            if journal_path.exists():
+                journal = json.loads(journal_path.read_text())
+                if journal.get('state') == 'unresolved':
+                    raise Error('UNRESOLVED', 'Resolve the prior push before another mutation')
+            for _ in range(4):
+                tip = self.sync()
+                old = self.read(tip, work_id) if expected is not None else None
+                if old is not None and old['revision'] != expected:
+                    raise Error('CONFLICT', 'Work revision changed; review latest work')
+                if old is None and tip:
+                    probe = self.command('cat-file', '-e', tip + ':works/' + work_id + '.yaml', check=False)
+                    if probe.returncode == 0:
+                        raise Error('CONFLICT', 'Work ID exists')
+                new = update(json.loads(json.dumps(old)))
+                new['revision'] = expected + 1 if expected is not None else 1
+                validate(new)
+                op = uuid7()
+                new['last_operation'] = op
+                with_index = os.environ.copy()
+                with_index['GIT_INDEX_FILE'] = str(self.project.runtime / ('index-' + op))
+                index = Path(with_index['GIT_INDEX_FILE'])
+                try:
+                    self.command('read-tree', tip if tip else '--empty', env=with_index)
+                    blob = self.command('hash-object', '-w', '--stdin', input=dump(new).encode()).stdout.decode().strip()
+                    self.command('update-index', '--add', '--cacheinfo', '100644', blob, 'works/' + work_id + '.yaml', env=with_index)
+                    tree = self.command('write-tree', env=with_index).stdout.decode().strip()
+                    email = git(self.project.root, 'config', 'user.email', check=False).stdout.decode().strip() or 'devthread@localhost'
+                    args = ['-c', 'user.name=' + self.project.owner(), '-c', 'user.email=' + email, 'commit-tree', tree]
+                    if tip:
+                        args += ['-p', tip]
+                    commit = self.command(*args, input=('DevThread work ' + op + '\n').encode()).stdout.decode().strip()
+                finally:
+                    index.unlink(missing_ok=True)
+                atomic(journal_path, {'state': 'unresolved', 'commit': commit, 'work': new, 'base': tip})
+                pushed = self.command('push', self.remote, commit + ':' + BRANCH, check=False)
+                try:
+                    latest = self.sync()
+                    if latest and self.command('merge-base', '--is-ancestor', commit, latest, check=False).returncode == 0:
+                        atomic(journal_path, {'state': 'accepted', 'commit': commit})
+                        return new
+                except Error:
+                    raise Error('UNRESOLVED', 'Push outcome unknown; use work resolve')
+                if pushed.returncode == 0:
+                    raise Error('UNRESOLVED', 'Push acknowledgement could not be confirmed')
+                atomic(journal_path, {'state': 'rejected', 'commit': commit})
+            raise Error('CONFLICT', 'Concurrent updates; retry after reviewing shared work')
+
+    def resolve(self, work_id):
+        identifier(work_id)
+        with lock(self.project.runtime / 'store.lock'):
+            path = self.project.runtime / 'operations' / (work_id + '.json')
+            if not path.exists():
+                raise Error('NOT_FOUND', 'No pending operation')
+            journal = json.loads(path.read_text())
+            if journal['state'] != 'unresolved':
+                return journal
+            tip = self.sync()
+            accepted = tip and self.command('merge-base', '--is-ancestor', journal['commit'], tip, check=False).returncode == 0
+            journal['state'] = 'accepted' if accepted else 'not_observed'
+            atomic(path, journal)
+            return journal
+
+def snapshot(project):
+    names = git(project.root, 'ls-files', '-z', '--cached', '--others', '--exclude-standard').stdout.split(b'\0')
+    rows = []
+    for name in sorted(set(names)):
+        if not name:
+            continue
+        relative = os.fsdecode(name)
+        path = project.root / relative
+        if path.is_symlink():
+            value = ['symlink', os.readlink(path)]
+        elif path.is_file():
+            value = ['file', path.stat().st_mode & 0o777, hashlib.sha256(path.read_bytes()).hexdigest()]
+        elif not path.exists():
+            value = ['deleted']
+        else:
+            raise Error('UNKNOWN_INPUT', 'Submodule/directory input needs separate validation')
+        rows.append([relative, value])
+    head = git(project.root, 'rev-parse', '--verify', 'HEAD', check=False).stdout.decode().strip()
+    return digest({'files': rows, 'head': head})
+
+def owned(project, work, session=None):
+    if work.get('ownership', {}).get('owner') != project.owner():
+        raise Error('OWNER', 'Work belongs to another Git Username')
+    if session is not None and work.get('execution', {}).get('session') != session:
+        raise Error('SESSION', 'Work belongs to another execution session')
+
+def add(project, payload):
+    work_id = uuid7()
+    def update(_):
+        result = {'schema_version': 1, 'id': work_id, 'title': payload.get('title'),
+                  'created_by': project.owner(), 'created_at': now(), 'requirements': payload.get('requirements'), 'status': 'pending'}
+        if 'scope' in payload:
+            result['scope'] = payload['scope']
+        return result
+    return project.store().mutate(work_id, None, update)
+
+def transition(project, work_id, revision, action, payload, *, queue_offline=True):
+    def update(work):
+        state = work['status']
+        if action == 'claim':
+            if state != 'pending':
+                raise Error('STATE', 'Only pending work may be claimed')
+            work['ownership'] = {'owner': project.owner(), 'claimed_at': now()}
+            work['execution'] = {'id': uuid7(), 'session': text(payload.get('session'), 'session'), 'active': True,
+                                 'initial_snapshot': snapshot(project),
+                                 'branch': git(project.root, 'branch', '--show-current').stdout.decode().strip() or 'DETACHED'}
+            work['status'] = 'in_progress'
+        elif action == 'resume':
+            owned(project, work)
+            if state not in ('in_progress', 'suspended'):
+                raise Error('STATE', 'Work is not resumable')
+            if work.get('execution', {}).get('active') and payload.get('previous_stopped') is not True:
+                raise Error('SESSION', 'Confirm prior execution has stopped before resuming')
+            work['execution'] = {'id': uuid7(), 'session': text(payload.get('session'), 'session'), 'active': True,
+                                 'initial_snapshot': work.get('execution', {}).get('initial_snapshot')}
+            work['status'] = 'in_progress'
+        elif action == 'suspend':
+            owned(project, work, text(payload.get('session'), 'session'))
+            if state != 'in_progress':
+                raise Error('STATE', 'Work is not in progress')
+            work['status'] = 'suspended'
+            work['reason'] = text(payload.get('reason'), 'reason')
+            work['execution']['active'] = False
+        elif action == 'complete':
+            owned(project, work, text(payload.get('session'), 'session'))
+            if state != 'in_progress':
+                raise Error('STATE', 'Work is not in progress')
+            result_path = project.runtime / 'quality' / (work_id + '.json')
+            if not result_path.is_file():
+                raise Error('QUALITY', 'Required checks have not run')
+            result = json.loads(result_path.read_text())
+            if result['exit_code'] != 0 or result['before'] != result['after'] or result['after'] != snapshot(project):
+                raise Error('QUALITY', 'Failed or stale verification')
+            if result['execution'] != work['execution']['id'] or result['requirements'] != digest(work['requirements']):
+                raise Error('QUALITY', 'Execution or requirements changed after verification')
+            if result['definition'] != digest(project.config().get('checks')):
+                raise Error('QUALITY', 'Required check definitions changed')
+            evidence = payload.get('acceptance_evidence')
+            if not isinstance(evidence, list) or len(evidence) != len(work['requirements']['acceptance']):
+                raise Error('QUALITY', 'Evidence for every acceptance criterion is required')
+            for value in evidence:
+                text(value, 'acceptance evidence')
+            work['status'] = 'completed'
+            work.pop('needs_review', None)
+            work['execution']['active'] = False
+            work['result'] = {'summary': text(payload.get('summary'), 'summary'), 'verification': result,
+                              'acceptance_evidence': evidence, 'code_published': False, 'integrated': False}
+        elif action in ('return', 'handoff'):
+            owned(project, work)
+            if state not in ('in_progress', 'suspended') or payload.get('previous_stopped') is not True:
+                raise Error('STATE', 'Stop the execution before returning or handing off')
+            if action == 'return' and payload.get('no_code') is True:
+                if work['execution'].get('initial_snapshot') != snapshot(project):
+                    raise Error('UNSHARED_CODE', 'Checkout changed since claim; publish implementation first')
+                work['execution']['active'] = False
+                work.pop('ownership', None)
+                work['status'] = 'pending'
+                return work
+            clean = not git(project.root, 'status', '--porcelain').stdout.strip()
+            if not clean:
+                raise Error('UNSHARED_CODE', 'Uncommitted files must be preserved and shared by the user first')
+            commit = text(payload.get('commit'), 'published commit')
+            ref = text(payload.get('ref'), 'published ref')
+            if not ref.startswith('refs/heads/'):
+                raise Error('INVALID', 'Full published branch ref required')
+            remote = project.store().remote
+            observed = git(project.root, 'ls-remote', remote, ref).stdout.decode().split()
+            if not observed or observed[0] != commit or git(project.root, 'rev-parse', 'HEAD').stdout.decode().strip() != commit:
+                raise Error('UNSHARED_CODE', 'Local HEAD and remote branch must match the published commit')
+            info = {'commit': commit, 'ref': ref, 'remaining': text(payload.get('remaining'), 'remaining requirements')}
+            work['execution']['active'] = False
+            if action == 'handoff':
+                info['to'] = text(payload.get('to'), 'recipient Git Username')
+                work['handoff'] = info
+                work['status'] = 'suspended'
+            else:
+                work['previous_implementation'] = info
+                work.pop('ownership', None)
+                work['status'] = 'pending'
+        elif action == 'accept':
+            info = work.get('handoff', {})
+            if state != 'suspended' or info.get('to') != project.owner():
+                raise Error('OWNER', 'No handoff addressed to this Git Username')
+            if git(project.root, 'status', '--porcelain').stdout.strip():
+                raise Error('UNSHARED_CODE', 'Use a clean checkout of the handoff commit')
+            if git(project.root, 'rev-parse', 'HEAD').stdout.decode().strip() != info['commit']:
+                raise Error('UNSHARED_CODE', 'Check out the published handoff commit first')
+            work['ownership'] = {'owner': project.owner(), 'claimed_at': now()}
+            work['execution'] = {'id': uuid7(), 'session': text(payload.get('session'), 'session'), 'active': True}
+            work['status'] = 'in_progress'
+            work['accepted_handoff'] = work.pop('handoff')
+        elif action == 'cancel':
+            if state in ('completed', 'cancelled'):
+                raise Error('STATE', 'Terminal work is immutable')
+            if state != 'pending':
+                owned(project, work)
+                if payload.get('previous_stopped') is not True:
+                    raise Error('SESSION', 'Stop prior execution before cancellation')
+                work['execution']['active'] = False
+            work['reason'] = text(payload.get('reason'), 'reason')
+            work['status'] = 'cancelled'
+        elif action == 'edit':
+            if state in ('completed', 'cancelled'):
+                raise Error('STATE', 'Terminal work is immutable')
+            if state != 'pending':
+                owned(project, work)
+            for key in ('title', 'requirements', 'scope'):
+                if key in payload:
+                    work[key] = payload[key]
+            work['needs_review'] = state != 'pending'
+        else:
+            raise Error('INVALID', 'Unknown transition')
+        return work
+    store = project.store()
+    try:
+        return store.mutate(work_id, revision, update)
+    except Error as exc:
+        if exc.code != 'OFFLINE' or action != 'complete' or not queue_offline:
+            raise
+        tip = store.command('rev-parse', '--verify', 'refs/devthread/remote').stdout.decode().strip()
+        cached = store.read(tip, work_id)
+        if cached['revision'] != revision:
+            raise Error('CONFLICT', 'Cached revision differs')
+        update(cached)
+        atomic(project.runtime / 'outbox' / (work_id + '.json'), {'revision': revision, 'payload': payload})
+        return {'shared': False, 'queued': True, 'id': work_id, 'status': 'completion_pending_sync'}
+
+def quality(project, work_id, session):
+    store = project.store()
+    try:
+        work = store.read(store.sync(), work_id)
+    except Error as exc:
+        if exc.code != 'OFFLINE':
+            raise
+        work = store.read(store.command('rev-parse', 'refs/devthread/remote').stdout.decode().strip(), work_id)
+    owned(project, work, session)
+    if work['status'] != 'in_progress':
+        raise Error('STATE', 'Work must be in progress')
+    checks = project.config().get('checks')
+    if not isinstance(checks, list) or not checks:
+        raise Error('QUALITY', 'Configure at least one required check in .devthread/config.yaml')
+    before = snapshot(project)
+    results = []
+    for index, argv in enumerate(checks):
+        if not isinstance(argv, list) or not argv or any(not isinstance(x, str) for x in argv):
+            raise Error('CONFIG', 'Each check must be an argv list')
+        try:
+            run = subprocess.run(argv, cwd=project.root, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=300)
+            code, stdout, stderr = run.returncode, run.stdout, run.stderr
+        except (OSError, subprocess.TimeoutExpired):
+            code, stdout, stderr = -1, b'', b'Check unavailable or timed out'
+        folder = project.runtime / 'quality'
+        folder.mkdir(parents=True, exist_ok=True)
+        for name, data in [('stdout', stdout), ('stderr', stderr)]:
+            path = folder / (work_id + '-' + str(index) + '.' + name)
+            path.write_bytes(data)
+            os.chmod(path, 0o600)
+        # Shared record deliberately excludes stdout, stderr, argv and absolute paths.
+        results.append({'check': index, 'definition': digest(argv), 'exit_code': code})
+    result = {'at': now(), 'checks': results, 'exit_code': 0 if all(r['exit_code'] == 0 for r in results) else 1,
+              'before': before, 'after': snapshot(project), 'execution': work['execution']['id'],
+              'requirements': digest(work['requirements']), 'definition': digest(checks), 'source': 'core_execution'}
+    atomic(project.runtime / 'quality' / (work_id + '.json'), result)
+    return result
