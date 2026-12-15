@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from uuid import UUID
 import hashlib
+import getpass
 import json
 import os
 import secrets
@@ -70,13 +71,18 @@ def dump(value):
 def digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=True).encode()).hexdigest()
 
-def atomic(path, value):
+def atomic(path, value, *, as_yaml=False, raw=False):
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_name(path.name + '.' + secrets.token_hex(6))
     try:
         with temp.open('x') as stream:
             os.chmod(temp, 0o600)
-            json.dump(value, stream, ensure_ascii=True)
+            if raw:
+                stream.write(value)
+            elif as_yaml:
+                stream.write(dump(value))
+            else:
+                json.dump(value, stream, ensure_ascii=True)
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temp, path)
@@ -130,11 +136,47 @@ def validate(work):
 
 class Project:
     def __init__(self, root):
-        self.root = Path(git(root, 'rev-parse', '--show-toplevel').stdout.decode().strip()).resolve()
-        common = Path(git(self.root, 'rev-parse', '--git-common-dir').stdout.decode().strip())
-        self.runtime = (self.root / common).resolve() / 'devthread'
+        probe = git(root, 'rev-parse', '--show-toplevel', check=False)
+        self.has_git = probe.returncode == 0
+        self.root = Path(probe.stdout.decode().strip() if self.has_git else root).resolve()
+        if not self.root.is_dir() or (not self.has_git and (self.root / '.git').exists()):
+            raise Error('PROJECT', 'Project directory or Git metadata is invalid')
+        if (self.root / '.devthread').is_symlink():
+            raise Error('PATH', 'Symlink management directory is not supported')
+        self.local = self.root / '.devthread/local'
+        if self.local.is_symlink():
+            raise Error('PATH', 'Symlink local storage is not supported')
+        if self.has_git:
+            common = Path(git(self.root, 'rev-parse', '--git-common-dir').stdout.decode().strip())
+            self.runtime = (self.root / common).resolve() / 'devthread'
+        else:
+            self.runtime = self.local / 'runtime'
         self.runtime.mkdir(parents=True, exist_ok=True)
+        if not self.has_git:
+            self.prepare_local()
         self.config_path = self.root / '.devthread/config.yaml'
+
+    def prepare_local(self):
+        self.local.mkdir(parents=True, exist_ok=True)
+        ignore = self.local / '.gitignore'
+        if not ignore.exists():
+            ignore.write_text('*\n')
+
+    def remote_url(self, name):
+        if not self.has_git:
+            return None
+        result = git(self.root, 'remote', 'get-url', name, check=False)
+        return result.stdout.decode().strip() if result.returncode == 0 else None
+
+    def storage_mode(self, config):
+        selected = config.get('work_storage')
+        if selected not in (None, 'local', 'git'):
+            raise Error('CONFIG', 'Unknown work storage')
+        if selected:
+            return selected
+        if config.get('share_work') is True and (self.remote_url(config.get('remote', 'origin')) or (self.runtime / 'store.git').exists()):
+            return 'git'
+        return 'local'
 
     def config(self):
         if not self.config_path.is_file():
@@ -144,14 +186,34 @@ class Project:
             raise Error('CONFIG', 'Unsupported config schema')
         return value
 
-    def owner(self):
-        return text(git(self.root, 'config', 'user.name', check=False).stdout.decode().strip(), 'git user.name')
+    def owner(self, *, local=False):
+        name = git(self.root, 'config', 'user.name', check=False).stdout.decode().strip()
+        if name:
+            return name
+        config = self.config() if self.config_path.is_file() else {'share_work': True, 'remote': 'origin'}
+        if local or self.storage_mode(config) == 'local':
+            return text(getpass.getuser(), 'local OS username')
+        raise Error('OWNER', 'Shared work requires git user.name')
 
     def store(self):
         config = self.config()
+        mode = self.storage_mode(config)
+        if mode == 'local':
+            self.prepare_local()
+            if config.get('work_storage') is None:
+                with lock(self.local / 'storage.lock'):
+                    fresh = self.config()
+                    if fresh.get('work_storage') is None:
+                        fresh['work_storage'] = 'local'
+                        atomic(self.config_path, fresh, as_yaml=True)
+                    elif fresh['work_storage'] != 'local':
+                        raise Error('CONFLICT', 'Work storage changed; retry after reviewing config')
+            return LocalStore(self)
         if config.get('share_work') is not True:
-            raise Error('CONFIG', 'Work sharing is not authorized; Direct Development remains available')
-        remote = git(self.root, 'remote', 'get-url', config['remote']).stdout.decode().strip()
+            raise Error('CONFIG', 'Work sharing is not authorized')
+        if (self.local / 'works').is_dir() and any((self.local / 'works').glob('*.yaml')):
+            raise Error('LOCAL_RECORDS', 'Local records must be explicitly migrated before switching to shared storage')
+        remote = self.remote_url(config['remote'])
         if not remote:
             raise Error('REMOTE', 'A configured remote is required for Managed Development')
         if not (':' in remote or remote.startswith('/')):
@@ -160,6 +222,58 @@ class Project:
         if not path.exists():
             git(self.root, 'init', '--bare', str(path))
         return Store(self, path, remote)
+
+class LocalStore:
+    """Durable per-project records; uses the same state, revision and quality contracts."""
+    remote = None
+
+    def __init__(self, project):
+        self.project = project
+        self.path = project.local / 'works'
+        if self.path.is_symlink():
+            raise Error('PATH', 'Symlink work storage is not supported')
+        self.path.mkdir(parents=True, exist_ok=True)
+
+    def sync(self):
+        return 'local'
+
+    def read(self, tip, work_id):
+        identifier(work_id)
+        path = self.path / (work_id + '.yaml')
+        if not path.exists():
+            raise Error('NOT_FOUND', 'Work not found')
+        if path.is_symlink():
+            raise Error('PATH', 'Symlink work record is not supported')
+        return validate(decode(path.read_text()))
+
+    def list(self, cached=False):
+        return {'storage': 'local', 'shared': False, 'cached': False, 'tip': 'local',
+                'works': [self.read('local', path.stem) for path in sorted(self.path.glob('*.yaml'))]}
+
+    def mutate(self, work_id, expected, update):
+        identifier(work_id)
+        with lock(self.project.local / 'works.lock'):
+            path = self.path / (work_id + '.yaml')
+            if path.is_symlink():
+                raise Error('PATH', 'Symlink work record is not supported')
+            if expected is None:
+                if path.exists():
+                    raise Error('CONFLICT', 'Work ID exists')
+                old = None
+            else:
+                old = self.read('local', work_id)
+                if old['revision'] != expected:
+                    raise Error('CONFLICT', 'Work revision changed; review latest work')
+            new = update(json.loads(json.dumps(old)))
+            new.update(revision=1 if expected is None else expected + 1, storage='local', shared=False,
+                       last_operation=uuid7())
+            validate(new)
+            atomic(path, new, as_yaml=True)
+            return new
+
+    def resolve(self, work_id):
+        self.read('local', work_id)
+        return {'state': 'local_saved', 'shared': False, 'id': work_id}
 
 class Store:
     def __init__(self, project, path, remote):
@@ -280,12 +394,24 @@ class Store:
             return journal
 
 def snapshot(project):
-    names = git(project.root, 'ls-files', '-z', '--cached', '--others', '--exclude-standard').stdout.split(b'\0')
+    if project.has_git:
+        names = git(project.root, 'ls-files', '-z', '--cached', '--others', '--exclude-standard').stdout.split(b'\0')
+    else:
+        names = []
+        for directory, folders, files in os.walk(project.root, followlinks=False):
+            base = Path(directory)
+            names.extend(os.fsencode(str((base / name).relative_to(project.root))) for name in folders
+                         if (base / name).is_symlink() and base / name != project.local)
+            folders[:] = [name for name in folders if name not in ('.git', '.venv', 'node_modules', '__pycache__')
+                          and base / name != project.local]
+            names.extend(os.fsencode(str((base / name).relative_to(project.root))) for name in files)
     rows = []
     for name in sorted(set(names)):
         if not name:
             continue
         relative = os.fsdecode(name)
+        if relative == '.devthread/local' or relative.startswith('.devthread/local/'):
+            continue
         path = project.root / relative
         if path.is_symlink():
             value = ['symlink', os.readlink(path)]
@@ -296,7 +422,7 @@ def snapshot(project):
         else:
             raise Error('UNKNOWN_INPUT', 'Submodule/directory input needs separate validation')
         rows.append([relative, value])
-    head = git(project.root, 'rev-parse', '--verify', 'HEAD', check=False).stdout.decode().strip()
+    head = git(project.root, 'rev-parse', '--verify', 'HEAD', check=False).stdout.decode().strip() if project.has_git else ''
     return digest({'files': rows, 'head': head})
 
 def owned(project, work, session=None):
@@ -324,7 +450,7 @@ def transition(project, work_id, revision, action, payload, *, queue_offline=Tru
             work['ownership'] = {'owner': project.owner(), 'claimed_at': now()}
             work['execution'] = {'id': uuid7(), 'session': text(payload.get('session'), 'session'), 'active': True,
                                  'initial_snapshot': snapshot(project),
-                                 'branch': git(project.root, 'branch', '--show-current').stdout.decode().strip() or 'DETACHED'}
+                                 'branch': git(project.root, 'branch', '--show-current', check=False).stdout.decode().strip() or ('DETACHED' if project.has_git else 'LOCAL')}
             work['status'] = 'in_progress'
         elif action == 'resume':
             owned(project, work)
@@ -373,6 +499,15 @@ def transition(project, work_id, revision, action, payload, *, queue_offline=Tru
             if action == 'return' and payload.get('no_code') is True:
                 if work['execution'].get('initial_snapshot') != snapshot(project):
                     raise Error('UNSHARED_CODE', 'Checkout changed since claim; publish implementation first')
+                work['execution']['active'] = False
+                work.pop('ownership', None)
+                work['status'] = 'pending'
+                return work
+            if isinstance(project.store(), LocalStore):
+                if action == 'handoff':
+                    raise Error('LOCAL_ONLY', 'Cross-developer handoff requires shared Git storage')
+                work['previous_implementation'] = {'storage': 'local', 'snapshot': snapshot(project),
+                                                    'remaining': text(payload.get('remaining'), 'remaining requirements')}
                 work['execution']['active'] = False
                 work.pop('ownership', None)
                 work['status'] = 'pending'

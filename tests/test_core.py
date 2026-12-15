@@ -56,6 +56,14 @@ class Integration(unittest.TestCase):
             function(*args, **kwargs)
         self.assertEqual(caught.exception.code, code)
 
+    def test_team_view_reads_shared_work_from_second_clone(self):
+        from devthread.views import work_view
+        work = self.claim(self.new())
+        board = work_view(self.pb, team=True)
+        self.assertEqual(board['recorded_work'][0]['id'], work['id'])
+        self.assertEqual(board['counts'], {'in_progress': 1})
+        self.assertEqual(board['agent_activity'], 'unknown')
+
     def test_register_only_and_other_clone(self):
         before = (self.a / 'source.py').read_bytes()
         work = self.new()
@@ -275,7 +283,8 @@ class Extended(Integration):
         self.pa.config_path.unlink()
         init(self.a, 'origin', ['codex'], False)
         self.assertFalse(self.pa.config()['share_work'])
-        self.error('CONFIG', self.pa.store)
+        self.assertEqual(self.pa.store().list()['storage'], 'local')
+        self.assertEqual(self.new()['storage'], 'local')
         self.assertTrue((self.a / 'source.py').exists())
 
     def test_empty_greenfield_git(self):

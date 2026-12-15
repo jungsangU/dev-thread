@@ -1,0 +1,44 @@
+test_existing_init_reuses (test_core.Integration.test_existing_init_reuses) ... ok
+test_existing_settings_uninstall (test_core.Integration.test_existing_settings_uninstall) ... ok
+test_failed_check_blocks_complete (test_core.Integration.test_failed_check_blocks_complete) ... ok
+test_git_index_worktree_config_preserved (test_core.Integration.test_git_index_worktree_config_preserved) ... ok
+test_independent_work_race_both_survive (test_core.Integration.test_independent_work_race_both_survive) ... ok
+test_lost_push_ack (test_core.Integration.test_lost_push_ack) ... ok
+test_missing_checks_denied (test_core.Integration.test_missing_checks_denied) ... ok
+test_modified_block_preserved (test_core.Integration.test_modified_block_preserved) ... ok
+test_no_terminal_output_shared (test_core.Integration.test_no_terminal_output_shared) ... ok
+test_offline_claim_denied_cached_list (test_core.Integration.test_offline_claim_denied_cached_list) ... ok
+test_offline_complete_flush (test_core.Integration.test_offline_complete_flush) ... ok
+test_owner_and_session_fencing (test_core.Integration.test_owner_and_session_fencing) ... ok
+test_push_rejection_never_starts (test_core.Integration.test_push_rejection_never_starts) ... ok
+test_quality_complete_terminal_immutable (test_core.Integration.test_quality_complete_terminal_immutable) ... ok
+test_register_only_and_other_clone (test_core.Integration.test_register_only_and_other_clone) ... ok
+test_return_changed_code_denied (test_core.Integration.test_return_changed_code_denied) ... ok
+test_same_work_race_one_winner (test_core.Integration.test_same_work_race_one_winner) ... ok
+test_stale_check_blocks_complete (test_core.Integration.test_stale_check_blocks_complete) ... ok
+test_suspend_and_no_code_return (test_core.Integration.test_suspend_and_no_code_return) ... ok
+test_unknown_push_resolves (test_core.Integration.test_unknown_push_resolves) ... ok
+test_uuid_schema_duplicate_input (test_core.Integration.test_uuid_schema_duplicate_input) ... ok
+test_requirements_edit_invalidates_prior_checks (test_core.Extended.test_requirements_edit_invalidates_prior_checks) ... ok
+test_handoff_requires_published_code_and_recipient_checkout (test_core.Extended.test_handoff_requires_published_code_and_recipient_checkout) ... ok
+test_uncommitted_handoff_denied (test_core.Extended.test_uncommitted_handoff_denied) ... ok
+test_non_boolean_resume_confirmation_denied (test_core.Extended.test_non_boolean_resume_confirmation_denied) ... ok
+test_deleted_shared_branch_detected (test_core.Extended.test_deleted_shared_branch_detected) ... ok
+test_check_time_mutation_invalidates_result (test_core.Extended.test_check_time_mutation_invalidates_result) ... ok
+test_direct_initialization_without_sharing (test_core.Extended.test_direct_initialization_without_sharing) ... ok
+test_empty_greenfield_git (test_core.Extended.test_empty_greenfield_git) ... ok
+test_cli_registration_stdin (test_core.Extended.test_cli_registration_stdin) ... ok
+test_no_code_return_after_resume_still_detects_implementation (test_core.Extended.test_no_code_return_after_resume_still_detects_implementation) ... ok
+test_existing_other_command_is_preserved (test_installation.Installation.test_existing_other_command_is_preserved) ... ok
+test_explicit_direct_init (test_installation.Installation.test_explicit_direct_init) ... ok
+test_interactive_init_needs_one_command (test_installation.Installation.test_interactive_init_needs_one_command) ... ok
+test_noninteractive_init_does_not_assume_sharing_permission (test_installation.Installation.test_noninteractive_init_does_not_assume_sharing_permission) ... ok
+test_one_line_source_install_and_run_in_same_shell (test_installation.Installation.test_one_line_source_install_and_run_in_same_shell) ... ok
+
+----------------------------------------------------------------------
+Ran 36 tests in 117.652s
+
+OK
+{"ok": true, "result": {"schema_version": 1, "id": "01a2794f-02c6-79fc-8825-837e33af05d9", "title": "Fix source", "created_by": "Alice", "created_at": "2026-12-15T10:45:51.034403+00:00", "requirements": {"purpose": "Correct behavior", "items": ["Preserve value"], "acceptance": ["Value equals one"]}, "status": "completed", "revision": 3, "last_operation": "01a2794f-1ff4-79d0-8995-a72ffd61af7e", "ownership": {"owner": "Alice", "claimed_at": "2026-12-15T10:45:52.806574+00:00"}, "execution": {"id": "01a2794f-0a26-7ee5-ab4b-5f66bfa7c504", "session": "session-a", "active": false, "initial_snapshot": "2fcea48cde30d0c58704a98aef8134b8efa106a78d0b5b676ba425a3958b9375", "branch": "main"}, "result": {"summary": "Implemented", "verification": {"at": "2026-12-15T10:45:55.390852+00:00", "checks": [{"check": 0, "definition": "e57e2e9d683887f6629591b8ea18c752f3a45a264e8021c6601253f1cca20d80", "exit_code": 0}], "exit_code": 0, "before": "2fcea48cde30d0c58704a98aef8134b8efa106a78d0b5b676ba425a3958b9375", "after": "2fcea48cde30d0c58704a98aef8134b8efa106a78d0b5b676ba425a3958b9375", "execution": "01a2794f-0a26-7ee5-ab4b-5f66bfa7c504", "requirements": "04d0907e3aa2a1aefbbb96035e8bf4dce14e3341e3cd6f36f7751163794bfac1", "definition": "51f60cac094ed39e18dc361c4f4a47e0a11d13d9f92003031313d097c210e463", "source": "core_execution"}, "acceptance_evidence": ["Actual assertion passed"], "code_published": false, "integrated": false}}}
+Work 내역만 자동 Commit·Push합니다. 소스코드는 자동 공유하지 않습니다.
+설치 완료. 대상 프로젝트에서 실행하세요: devthread init

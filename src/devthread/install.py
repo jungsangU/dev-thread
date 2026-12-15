@@ -3,7 +3,9 @@ from pathlib import Path
 import hashlib
 import json
 import sys
-from .core import Project, Error, atomic, decode, dump
+from .core import Project, LocalStore, Error, atomic, decode, dump
+
+from .native import sync_skills, remove_skills
 
 START = '<!-- devthread:start -->'
 END = '<!-- devthread:end -->'
@@ -13,21 +15,23 @@ def instruction(command):
 ## DevThread
 Use existing project rules and tests. Continue using this agent normally.
 Direct coding requests do not require a Work Record. Never claim work for direct development.
+Use the project dev-thread skill for initialization and managed work.
 A request to register a task means register only; do not implement it.
 For managed work read `.devthread/agent-guide.md` on demand.
 Core command: `{command}`. It does not run an agent or call an LLM.
 {END}'''
 
 def connection(project, share):
-    if not share:
-        return {'ready': False, 'reason': 'Work sharing not enabled; Direct Development available'}
     try:
-        tip = project.store().sync()
-        return {'ready': True, 'tip': tip}
+        store = project.store()
+        if isinstance(store, LocalStore):
+            return {'ready': True, 'storage': 'local', 'shared': False, 'path': '.devthread/local/works'}
+        tip = store.sync()
+        return {'ready': True, 'storage': 'git', 'shared': True, 'tip': tip}
     except Error as exc:
         return {'ready': False, 'error': exc.code, 'reason': exc.message}
 
-def init(root, remote, agents, share):
+def init(root, remote, agents, share, *, command=None):
     project = Project(root)
     folder = project.root / '.devthread'
     if folder.is_symlink():
@@ -38,13 +42,41 @@ def init(root, remote, agents, share):
         config = decode(project.config_path.read_text())
         if config.get('schema_version') != 1:
             raise Error('CONFIG', 'Unsupported project schema')
+        manifest = json.loads(marker.read_text())
+        old_command = manifest.get('command', 'devthread')
+        command = command or old_command
+        manifest['command'] = command
+        sync_skills(project, manifest, apply=False)
+        if command != old_command:
+            changes = []
+            for entry in manifest['files']:
+                path = project.root / entry['path']
+                original = path.read_text()
+                if path.is_symlink() or original.count(entry['inserted']) != 1:
+                    raise Error('CONFIG', 'User-modified managed instructions were preserved')
+                replacement = entry['inserted'].replace('Core command: `' + old_command + '`', 'Core command: `' + command + '`')
+                changes.append((path, original.replace(entry['inserted'], replacement, 1), entry, replacement))
+            guide = folder / 'agent-guide.md'
+            if guide.is_symlink() or hashlib.sha256(guide.read_bytes()).hexdigest() != manifest['guide_hash']:
+                raise Error('CONFIG', 'User-modified agent guide was preserved')
+            guide.write_text(guide.read_text().replace(old_command, command))
+            for path, contents, entry, replacement in changes:
+                path.write_text(contents)
+                entry['inserted'] = replacement
+                entry['after_hash'] = hashlib.sha256(path.read_bytes()).hexdigest()
+            manifest.update(command=command, guide_hash=hashlib.sha256(guide.read_bytes()).hexdigest())
+        old_skills = manifest.get('skills')
+        sync_skills(project, manifest)
+        if command != old_command or old_skills != manifest['skills']:
+            atomic(marker, manifest)
         return {'initialized': True, 'existing': True, 'discovery': 'reused; no full reanalysis',
                 'work_connection': connection(project, config.get('share_work') is True)}
     if project.config_path.exists() or (folder / 'agent-guide.md').exists():
         raise Error('CONFIG', 'Existing unmanaged DevThread files preserved; reconcile manually')
-    project.owner()
-    command = 'devthread'
+    command = command or 'devthread'
     config = {'schema_version': 1, 'remote': remote, 'share_work': share, 'checks': []}
+    config['work_storage'] = project.storage_mode(config)
+    project.owner(local=config['work_storage'] == 'local')
     plan = []
     for agent in agents:
         name = 'AGENTS.md' if agent == 'codex' else 'CLAUDE.md'
@@ -57,6 +89,8 @@ def init(root, remote, agents, share):
         prefix = '\n\n' if before and not before.endswith('\n\n') else ''
         inserted = prefix + instruction(command) + '\n'
         plan.append((path, before, inserted))
+    manifest = {'schema_version': 1, 'command': command, 'files': [{'path': path.name} for path, _, _ in plan]}
+    sync_skills(project, manifest, apply=False)
     project.config_path.write_text(dump(config))
     guide = folder / 'agent-guide.md'
     guide.write_text('''# Managed work (read only when needed)
@@ -66,10 +100,10 @@ All JSON input is sent through stdin; UUIDs, revisions and sessions are explicit
 Natural-language registration: derive title, requirements.purpose, requirements.items,
 and requirements.acceptance from the user request, then `work add --stdin`. Do not implement.
 For registered work: list/show latest, inspect other active work and related code,
-compare scope and dependencies, then claim one executable work. Pending work remains unreserved.
+compare scope and dependencies, then claim one executable work. Put agreed relative file or directory paths in scope.paths. Pending work remains unreserved.
 Use the actual native agent session identifier. If unavailable choose a unique per-session token
 and preserve it for subsequent commands. Never reuse a token across concurrent sessions.
-Do not begin managed implementation until claim is remotely confirmed. Another owner's
+For Git shared storage do not begin implementation until claim is remotely confirmed. Another owner's
 in-progress/suspended work cannot be claimed. Core never launches agents.
 Implement autonomously. Run the project's required checks through `quality run`.
 On failures fix and rerun. Complete only with evidence for every acceptance criterion.
@@ -83,13 +117,19 @@ Returns/handoffs require the user to publish a clean source commit. An unimpleme
 requires an explicit no_code assertion and an unchanged checkout fingerprint.
 No automatic expiry, heartbeat, queue, background agent, or fixed SDD stages.
 Unknown agent hooks mean UNKNOWN observation; no monitor is required.
-''')
+When work_connection.storage is local, add/claim/changes are automatically saved locally.
+Local claims require durable local success instead of remote confirmation. Never describe them
+as shared with teammates. A configured shared remote outage must not silently become local work.
+Local records stay local if a remote is connected later; do not upload or discard them automatically.
+'''.replace('devthread', command))
     records = []
     for path, before, inserted in plan:
         path.write_text(before + inserted)
         records.append({'path': path.name, 'before': before, 'inserted': inserted,
                         'after_hash': hashlib.sha256(path.read_bytes()).hexdigest()})
-    atomic(marker, {'schema_version': 1, 'files': records, 'guide_hash': hashlib.sha256(guide.read_bytes()).hexdigest()})
+    manifest.update(files=records, guide_hash=hashlib.sha256(guide.read_bytes()).hexdigest())
+    sync_skills(project, manifest)
+    atomic(marker, manifest)
     return {'initialized': True, 'existing': False, 'share_work': share,
             'notice': 'Only shared Work Records are automatically committed/pushed. Source and project documents are never automatically committed.',
             'agents': agents, 'discovery': 'minimal references only; scoped discovery is Phase 2',
@@ -104,7 +144,16 @@ def uninstall(root):
     if not marker.exists():
         raise Error('NOT_INITIALIZED', 'Installation manifest missing')
     manifest = json.loads(marker.read_text())
-    preserved = []
+    preserved = remove_skills(project, manifest)
+    launcher_record = folder / 'launcher.json'
+    if launcher_record.exists():
+        launcher = project.root / 'devthread'
+        expected = json.loads(launcher_record.read_text())['launcher_hash']
+        if launcher.is_file() and not launcher.is_symlink() and hashlib.sha256(launcher.read_bytes()).hexdigest() == expected:
+            launcher.unlink()
+            launcher_record.unlink()
+        elif launcher.exists() or launcher.is_symlink():
+            preserved.append('devthread')
     for entry in manifest['files']:
         path = project.root / entry['path']
         if path.is_symlink() or not path.exists():
