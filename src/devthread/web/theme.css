@@ -1,0 +1,54 @@
+/* DevThread identity shared by Monitor and Team: forest green with a coral signal. */
+:root { --radius: 8px; font: 15px/1.5 "Pretendard", "Apple SD Gothic Neo", "Noto Sans KR", system-ui, sans-serif; color: var(--ink); background: var(--ground); }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+/* Long titles, paths and names wrap inside their own box at any panel width. */
+body { margin: 0; overflow-wrap: anywhere; word-break: keep-all; }
+h1, h2, h3, p, dl, dd, ol, ul { margin: 0; }
+ol, ul { padding: 0; list-style: none; }
+button, input, textarea { font: inherit; color: inherit; }
+button { cursor: pointer; }
+:focus-visible { outline: 2px solid var(--signal); outline-offset: 2px; }
+h2 { font-size: 1.08rem; font-weight: 700; letter-spacing: -.015em; }
+code { font: .86em/1.45 ui-monospace, "SF Mono", Menlo, monospace; word-break: normal; }
+summary { cursor: pointer; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.muted { color: var(--muted); font-size: .86rem; font-weight: 400; letter-spacing: 0; }
+
+.bar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 18px; padding: 12px var(--edge); background: var(--band); color: #f3faf6; }
+.brand { display: flex; align-items: center; gap: 10px; font-size: 1.05rem; font-weight: 700; letter-spacing: -.02em; white-space: nowrap; }
+.brand svg { width: 34px; height: 19px; }
+.brand path { fill: none; stroke: #7ee2b0; stroke-width: 2.8; stroke-linecap: round; }
+.brand circle { fill: var(--band); stroke: #ff9466; stroke-width: 2.8; }
+.place, #status { color: #b5cfc3; font-size: .85rem; }
+.place { min-width: 0; }
+.place strong { color: #fff; font-weight: 600; }
+.bar .push { margin-left: auto; }
+#status.bad { color: #ffc0a6; font-weight: 650; }
+
+.thread { position: relative; display: flex; justify-content: space-between; margin: 11px 0 0; }
+.thread::before, .thread::after { content: ""; position: absolute; top: 4px; left: 12px; height: 3px; border-radius: 3px; width: calc(100% - 24px); background: var(--line); }
+.thread::after { width: calc((100% - 24px) * var(--reached)); background: var(--thread); }
+.thread li { position: relative; z-index: 1; display: grid; justify-items: center; gap: 2px; width: 24px; white-space: nowrap; font-size: .71rem; color: var(--muted); }
+.thread li::before { content: ""; width: 11px; height: 11px; border-radius: 50%; background: var(--surface); border: 3px solid var(--line); }
+.thread li.reached::before { background: var(--thread); border-color: var(--thread); }
+.thread li.current { color: var(--ink); font-weight: 700; }
+.thread li.current::before { background: var(--surface); }
+.thread:is(.suspended, .cancelled)::after { background: repeating-linear-gradient(90deg, var(--muted) 0 5px, var(--surface) 5px 9px); }
+.thread:is(.suspended, .cancelled) li.reached::before { border-color: var(--muted); }
+.thread:is(.suspended, .cancelled) li.reached:not(.current)::before { background: var(--muted); }
+
+.tag { display: inline-block; padding: 1px 7px; border: 0; border-radius: 5px; font-size: .76rem; font-weight: 650; white-space: nowrap; background: var(--soft); color: var(--ink); }
+.facts { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; font-size: .9rem; }
+.facts dt { margin-top: 9px; font-size: .8rem; color: var(--muted); }
+.facts dt:first-child { margin-top: 0; }
+.facts dd { white-space: pre-wrap; }
+.overlap { display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; font-size: .9rem; }
+.overlap strong { font-weight: 600; }
+.overlap code { color: var(--muted); }
+
+.gate { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; max-width: 540px; margin: 9vh auto; padding: 0 var(--edge); }
+.gate label { display: grid; gap: 5px; font-weight: 600; }
+.gate input { width: 100%; padding: 9px 12px; border: 1px solid var(--muted); border-radius: 7px; background: var(--surface); font-weight: 400; }
+.gate button { justify-self: start; padding: 8px 18px; border: 0; border-radius: 7px; background: var(--thread); color: var(--ground); font-weight: 650; }
+#gate-reason { color: var(--signal); font-weight: 600; }

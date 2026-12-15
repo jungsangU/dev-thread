@@ -67,7 +67,8 @@ def install(source, target, cache, agent, share, *, action='install', yes=False,
         saved = json.loads(record.read_text())
         if hashlib.sha256(runner.read_bytes()).hexdigest() != saved['launcher_hash']:
             raise RuntimeError('사용자가 수정한 devthread 실행 파일을 보존합니다.')
-    files = [source / 'pyproject.toml', *sorted((source / 'src/devthread').glob('*.py'))]
+    files = [source / 'pyproject.toml', *sorted((source / 'src/devthread').glob('*.py')),
+             *sorted((source / 'src/devthread/web').glob('*'))]
     fingerprint = hashlib.sha256()
     for path in files:
         fingerprint.update(path.relative_to(source).as_posix().encode())

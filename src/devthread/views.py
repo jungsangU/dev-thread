@@ -5,6 +5,8 @@ from pathlib import PurePosixPath
 from .core import LocalStore, git
 from .observation import sessions
 
+MODES = {'managed': '관리 개발', 'direct': '직접 개발', 'mixed': '관리·직접 혼합', 'unknown': '개발 방식 미확인'}
+
 
 def work_view(project, *, team=False, cached=False):
     store = project.store()
@@ -16,6 +18,7 @@ def work_view(project, *, team=False, cached=False):
         result = work.get('result', {})
         entry = {
             'id': work['id'], 'title': work['title'], 'status': work['status'],
+            'created_by': work['created_by'], 'created_at': work['created_at'],
             'revision': work['revision'], 'owner': work.get('ownership', {}).get('owner'),
             'branch': execution.get('branch'), 'scope': work.get('scope'),
             'requirements': work.get('requirements'),
@@ -66,10 +69,14 @@ def work_view(project, *, team=False, cached=False):
         checkout = git(project.root, 'branch', '--show-current', check=False)
         overview.update(development_branch=checkout.stdout.decode().strip() or None, integration=tracked)
     observed = sessions(project.root, associations) if not team or local else []
+    if team:
+        # What a session is working on stays in the Monitor of its own computer.
+        private = ('steps', 'plan', 'edited_files', 'edited_count')
+        observed = [{key: value for key, value in row.items() if key not in private} for row in observed]
     status = None
     if not team and project.has_git:
         status = git(project.root, 'status', '--porcelain=v1', '-z', check=False)
-    return {'view': 'team' if team else 'monitor', 'storage': 'local' if local else 'git',
+    return {'view': 'team' if team else 'monitor', 'project_name': project.root.name, 'member': project.owner(), 'storage': 'local' if local else 'git',
             'shared': not local, 'freshness': 'cached' if data['cached'] else 'current', 'ref': data['tip'],
             'counts': dict(Counter(row['status'] for row in records)),
             'recorded_work': records, 'declared_scope_overlaps': overlaps,
@@ -101,7 +108,7 @@ def render(view):
         lines.append('등록 범위 중복: ' + paths)
     for session in view['sessions']:
         tokens = ', '.join(f'{key} {value}' for key, value in (session['usage'] or {}).items())
-        lines.append(f"{session['agent']} · {session['activity']} · {tokens or '사용량 미확인'}")
+        lines.append(f"{session['agent']} · {MODES[session['mode']]} · {session['activity']} · {tokens or '사용량 미확인'}")
     if not view['sessions']:
         lines.append('관측된 Agent 세션 없음 또는 확인 불가')
     return '\n'.join(lines)

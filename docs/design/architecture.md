@@ -2,7 +2,7 @@
 
 ## 독립 제품
 
-새 dev-thread Git 저장소에 독립 작성한 Python Core와 Agent 지침을 둔다. 기존 spec-thread 코드·그래픽은 복사하지 않았다. 이유는 기존 SDD 강결합과 전체 자산 권리 미확정이다. 기존 프로젝트의 소스·설계·Git 설정은 변경하지 않는다.
+새 dev-thread Git 저장소에 독립 작성한 Python Core와 Agent 지침을 둔다. Core는 SDD 강결합을 피하기 위해 기존 spec-thread 코드를 복사하지 않았다. Monitor와 Team은 2026-12-15 사용자 지시에 따라 spec-thread의 사무실과 캐릭터 이미지만 색을 바꿔 사용하며, 기능과 화면 구성은 DevThread 계약을 따른다. 출처는 THIRD_PARTY_NOTICES.md에 기록한다. 기존 프로젝트의 소스·설계·Git 설정은 변경하지 않는다.
 
 Core는 UUID·스키마·상태·Owner·Git 공유 또는 로컬 자동 저장·Revision·검증 대상 식별을 담당한다. Agent는 요구사항·의미 영향·실제 구현·병렬 실행 판단을 담당한다. 일반 자연어 Direct 요청은 기존 Agent와 동일하게 처리하며 Work를 강제하지 않는다. 별도 LLM·Wrapper·오케스트레이터·중앙 DB는 없다.
 
@@ -10,6 +10,8 @@ Core는 UUID·스키마·상태·Owner·Git 공유 또는 로컬 자동 저장·
 
 - core.py: Work 계약, 전용 Git Object Store, 원격 CAS와 결과 확인, Owner/session, 검사 실행과 outbox.
 - install.py: 프로젝트 로컬 Agent 지침의 보존·추가·제거. 전역 Skills/Hooks/MCP 설정을 변경하지 않는다.
+- steps.py: 세션 로그를 프로젝트 경로와 명령 이름 수준의 활동 단계로 줄인다. 로컬 Monitor에만 사용한다.
+- dashboard.py와 web/: Monitor·Team의 루프백 서버와 화면. 패키지에 포함된 파일만 제공하고 별도 빌드 도구가 필요하지 않다.
 - cli.py: JSON stdin/stdout·명령 help·오류·대화형 init. CLI가 Agent를 실행하지 않는다.
 - 배포본 devthread / scripts/install.py: SpecThread와 같은 대상 앱 선택·배치 위치 확인·전용 캐시 환경·앱 내부 실행기 설치. 전역 명령이나 셸 PATH를 수정하지 않는다. install.sh는 같은 설치기의 호환 진입점이다.
 

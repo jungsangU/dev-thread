@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DevThread Team</title>
+  <link rel="stylesheet" href="/theme.css">
+  <link rel="stylesheet" href="/team.css">
+  <script src="/common.js" defer></script>
+  <script src="/team.js" defer></script>
+</head>
+<body>
+  <header class="bar">
+    <h1 class="brand"><svg viewBox="0 0 40 22" aria-hidden="true"><path d="M2 16C9 16 9 6 20 6s11 10 18 10"/><circle cx="20" cy="6" r="3.6"/></svg>DevThread Team</h1>
+    <p id="place" class="place"></p>
+    <p id="status" role="status"></p>
+    <button type="button" id="add" class="primary push">작업 등록</button>
+  </header>
+  <form id="gate" class="gate" hidden>
+    <h2>열쇠가 포함된 주소가 필요합니다</h2>
+    <p id="gate-reason" role="alert"></p>
+    <p>터미널에서 <code>./devthread team --web</code>을 실행하면 나오는 주소를 <code>#</code> 뒤까지 전부 복사해 붙여 넣어 주세요.</p>
+    <label>출력된 주소<input id="gate-address" autocomplete="off" spellcheck="false" placeholder="http://127.0.0.1:…/#…" required></label>
+    <button class="primary">열기</button>
+  </form>
+  <main>
+      <section aria-labelledby="office-heading">
+        <h2 id="office-heading" class="sr">사무실</h2>
+        <div id="office" class="office"></div>
+        <p id="office-note" class="muted"></p>
+      </section>
+      <div class="aside">
+        <div class="tabs" role="tablist" aria-label="프로젝트 정보">
+          <button type="button" role="tab" id="tab-collaboration" aria-controls="collaboration">협업</button>
+          <button type="button" role="tab" id="tab-insights" aria-controls="insights">인사이트</button>
+          <button type="button" role="tab" id="tab-project" aria-controls="project">프로젝트</button>
+        </div>
+        <div id="collaboration" role="tabpanel" aria-labelledby="tab-collaboration"></div>
+        <div id="insights" role="tabpanel" aria-labelledby="tab-insights"></div>
+        <div id="project" role="tabpanel" aria-labelledby="tab-project"></div>
+      </div>
+    <section class="works" aria-labelledby="board-heading">
+      <div class="board-head">
+        <h2 id="board-heading">작업</h2>
+        <button type="button" id="filter" class="tag" hidden></button>
+        <input id="query" type="search" aria-label="작업 검색" placeholder="제목이나 요구사항으로 찾기">
+      </div>
+      <div id="board" class="board"></div>
+    </section>
+  </main>
+  <dialog id="dialog" aria-label="작업">
+    <button type="button" class="close" data-close aria-label="닫기">✕</button>
+    <div id="detail"></div>
+    <form id="form" hidden>
+      <h2 id="form-title"></h2>
+      <p id="form-note" class="muted"></p>
+      <input name="id" type="hidden"><input name="revision" type="hidden">
+      <label>제목<input name="title" required></label>
+      <label>목적<input name="purpose" required></label>
+      <label>요구사항, 한 줄에 하나<textarea name="items" rows="4" required></textarea></label>
+      <label>완료 기준, 한 줄에 하나<textarea name="acceptance" rows="3" required></textarea></label>
+      <p id="form-error" role="alert"></p>
+      <div class="actions"><button type="button" data-close>취소</button><button id="save" class="primary">저장</button></div>
+    </form>
+  </dialog>
+</body>
+</html>
