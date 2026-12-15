@@ -142,7 +142,7 @@ class TeamActivity(unittest.TestCase):
         publisher = 'publisher-token-for-test-only'
         view = {'recorded_work': [], 'sessions': []}
         with patch.dict('os.environ', {'DEVTHREAD_TEAM_PUBLISHERS': json.dumps({'Member': publisher})}), \
-                patch('devthread.dashboard.HTTPServer', side_effect=lambda address, handler: handler), \
+                patch('devthread.dashboard.ThreadingHTTPServer', side_effect=lambda address, handler: handler), \
                 patch('devthread.dashboard.work_view', return_value=view):
             handler, admin = create_server(None, team=True)
             request = object.__new__(handler)

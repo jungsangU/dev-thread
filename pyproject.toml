@@ -10,3 +10,5 @@ dependencies = ["PyYAML>=6,<7"]
 devthread = "devthread.cli:main"
 [tool.setuptools.packages.find]
 where = ["src"]
+[tool.setuptools.package-data]
+devthread = ["web/*"]

@@ -1,8 +1,23 @@
 # 출처와 재사용
 
-DevThread Core·지침·테스트는 이번 작업에서 독립 작성했다. 기존 SpecThread 코드·그래픽을 복사하지 않았다. 자산 분석과 제품 설계 의도는 docs/design/foundation-review.md에 기록했다.
+DevThread Core·지침·테스트는 독립 작성했다. 자산 분석과 제품 설계 의도는 docs/design/foundation-review.md에 기록했다.
 
-SpecThread 원본 조사 기준: commit 60c81ecd25a977cfa9bed247e4246fd3c69a4f11 및 조사 당시 로컬 미커밋 설계. 원본의 전체 라이선스·그래픽 권리가 확인되지 않았으므로 복사 허가로 간주하지 않는다. 추후 재사용 시 파일별 출처·권리를 먼저 기록한다.
+## SpecThread 디자인
+
+2026-12-15 사용자가 SpecThread(https://github.com/jungsangU/spec-thread)를 원천으로 확인하고 디자인 요소만 가져오도록 지시했다. 이전의 그래픽 재사용 보류를 대체한다. 기준은 commit 60c81ecd25a977cfa9bed247e4246fd3c69a4f11이다. 화면 구성과 기능은 가져오지 않았다.
+
+| src/devthread/web/ | 원본 | 변경 | SHA-256 |
+| --- | --- | --- | --- |
+| office-night.webp | monitor/specthread_monitor/ui/office-night.webp | 보라색을 짙은 초록색으로 변경 | c3566f5408962c9f2289d0f69ee9440c579b1f42bd0cb6ebfb801a8ad1580b5b |
+| office-characters.webp | monitor/specthread_monitor/ui/office-characters.webp | 보라색을 짙은 초록색으로 변경 | 691d92ce6f87ca1df16690efd54684f58a57f8b068104df720574b7253e19175 |
+| office-day.webp | team/frontend/public/office-day.png | 소파·빈백·의자 색 변경, WebP 변환 | 0a6be4390571e05ac0a700756866d9ddd951279e968d06e4f73ba36c90f9098e |
+| office-sprites.webp | team/frontend/public/office-sprites.webp | 원본 그대로, 화면에서 옷 색만 변경 | 1332f6dcda1134b6f625cc3a49c4d43517bed0b4922416edfb64222f6fd7c0b8 |
+| office-sprites-bob.webp | team/frontend/public/office-sprites-bob.webp | 위와 같음 | ec7becbaffec957160789beb631ef1005d6e1c583f683eb781f2a6b94aca3713 |
+| office-sprites-curls.webp | team/frontend/public/office-sprites-curls.webp | 위와 같음 | 67a49895662b0d33966c57098f9c2a23c4ad33966f8fb335edd08f4a8f909414 |
+
+team.js의 캐릭터 시트 처리(배경 제거, 옷 색 구분, 발 위치)와 사무실 좌석 좌표는 team/frontend/src/office.tsx에서 옮겼다. SpecThread 저장소에는 라이선스 파일과 이미지 제작 출처 기록이 없다. 공개 배포 라이선스를 정할 때 이미지의 제작 방법과 권리를 별도로 확인한다.
+
+## 그 밖의 의존성
 
 런타임 의존성 PyYAML 및 개발/배포 도구 setuptools는 각 배포본의 라이선스를 따른다. 이 저장소는 해당 의존성 소스를 vendoring하지 않는다.
 

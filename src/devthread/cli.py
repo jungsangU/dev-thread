@@ -32,6 +32,7 @@ def parser():
         view.add_argument('--json', action='store_true')
         view.add_argument('--web', action='store_true', help='Start the authenticated loopback view')
         view.add_argument('--port', type=int, default=0)
+        view.add_argument('--no-open', action='store_true', help='Print the address without opening a browser')
     publishing = subs.add_parser('activity-publish', help='Opt in to publishing observed activity to Team')
     publishing.add_argument('url')
     publishing.add_argument('--watch', action='store_true')
@@ -98,7 +99,7 @@ def execute(args):
     if args.command in ('monitor', 'team'):
         if args.web:
             from .dashboard import serve
-            return serve(project, team=args.command == 'team', port=args.port)
+            return serve(project, team=args.command == 'team', port=args.port, open_browser=not args.no_open)
         return work_view(project, team=args.command == 'team', cached=args.cached)
     if args.command == 'activity-publish':
         return publish(project, args.url, watch=args.watch)

@@ -3,6 +3,7 @@ from datetime import datetime
 from hashlib import sha256
 import json
 import os
+import threading
 import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
@@ -12,7 +13,7 @@ from .core import Error
 from .observation import numbers
 
 EVENTS = frozenset({'started', 'completed', 'aborted', 'tool_started', 'tool_finished',
-                    'patch_applied', 'error', 'responded', 'input_observed', 'unknown'})
+                    'patch_applied', 'check_run', 'error', 'responded', 'input_observed', 'unknown'})
 COUNTERS = ('input_tokens', 'cached_input_tokens', 'output_tokens', 'total_tokens',
             'cache_read_input_tokens', 'cache_creation_input_tokens')
 
@@ -41,10 +42,15 @@ def sanitize(rows):
         from .core import identifier
         if work_id is not None:
             work_id = identifier(work_id)
+        mode = row.get('mode')
+        if work_id is None:
+            mode = 'direct' if mode == 'direct' else 'unknown'
+        elif mode != 'mixed':
+            mode = 'managed'
         key = sha256(sid.encode()).hexdigest()[:24]
         sessions[agent, key] = {
             'agent': agent, 'session': key, 'activity': activity, 'last_log_write': observed_at,
-            'work_id': work_id, 'mode': 'managed' if work_id else 'unknown',
+            'work_id': work_id, 'mode': mode,
             'usage': numbers(row.get('usage'), COUNTERS) or None,
             'usage_basis': 'session_total' if agent == 'codex' else 'last_observed_message',
         }
@@ -54,16 +60,21 @@ def sanitize(rows):
 class Presence:
     def __init__(self):
         self.members = {}
+        self.lock = threading.Lock()
 
     def update(self, member, rows):
-        self.members[member] = (time.monotonic(), sanitize(rows))
+        rows = sanitize(rows)
+        with self.lock:
+            self.members[member] = (time.monotonic(), rows)
 
     def list(self, work):
         owners = {row['id']: row['owner'] for row in work}
         now = time.monotonic()
-        self.members = {name: value for name, value in self.members.items() if now - value[0] <= 90}
+        with self.lock:
+            self.members = {name: value for name, value in self.members.items() if now - value[0] <= 90}
+            members = dict(self.members)
         return [dict(row, member=name, connection='reporting', owner=owners.get(row['work_id']))
-                for name, (_, rows) in self.members.items() for row in rows]
+                for name, (_, rows) in members.items() for row in rows]
 
 
 class NoRedirects(HTTPRedirectHandler):
