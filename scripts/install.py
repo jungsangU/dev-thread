@@ -96,9 +96,9 @@ def install(source, target, cache, agent, share, *, action='install', yes=False,
     elif Path(probe.stdout.strip()).resolve() != target:
         raise RuntimeError('선택한 앱 폴더는 상위 Git 저장소 내부입니다. 실제 프로젝트 루트를 지정하세요.')
     code = ('from devthread.install import init; import json,sys; '
-            'r=init(sys.argv[1],"origin",sys.argv[2].split(","),sys.argv[3]=="yes",command="./devthread"); '
+            'r=init(sys.argv[1],"origin",sys.argv[2].split(",") if sys.argv[2] else [],sys.argv[3]=="yes",command="./devthread"); '
             'print(json.dumps(r,ensure_ascii=False))')
-    agents = 'codex,claude' if agent == 'both' else agent
+    agents = {'both': 'codex,claude', 'none': ''}.get(agent, agent)
     linked = checked([str(python), '-I', '-c', code, str(target), agents, 'yes' if share else 'no'], capture_output=True, text=True)
     linked_result = json.loads(linked.stdout)
     connection = linked_result.get('work_connection', {})
@@ -114,7 +114,10 @@ def install(source, target, cache, agent, share, *, action='install', yes=False,
     # Instructions must name the pinned project command, without depending on PATH.
     cache.mkdir(parents=True, exist_ok=True)
     (cache / 'last-project.json').write_text(json.dumps({'project': str(target)}, ensure_ascii=False))
-    print('완료했습니다. 앱 프로젝트에서 새 Agent 세션을 열고 시작하세요.')
+    if agent == 'none':
+        print('완료했습니다. 앱 프로젝트에서 ./devthread monitor --web 또는 ./devthread team --web을 실행하세요.')
+    else:
+        print('완료했습니다. 앱 프로젝트에서 새 Agent 세션을 열고 시작하세요.')
     if agent in ('codex', 'both'):
         print('Codex에서 입력: $dev-thread init')
     if agent in ('claude', 'both'):
@@ -126,7 +129,7 @@ def main():
     parser = argparse.ArgumentParser(description='DevThread 설치·업데이트: 앱 폴더를 선택해 적용합니다.')
     parser.add_argument('action', choices=['install', 'update'], nargs='?', default='install')
     parser.add_argument('--project')
-    parser.add_argument('--agent', choices=['codex', 'claude', 'both'])
+    parser.add_argument('--agent', choices=['codex', 'claude', 'both', 'none'])
     sharing = parser.add_mutually_exclusive_group()
     sharing.add_argument('--share-work', action='store_true', default=None)
     sharing.add_argument('--no-share-work', action='store_false', dest='share_work')
@@ -144,10 +147,10 @@ def main():
         if agent is None:
             if not interactive:
                 raise RuntimeError('자동화에서는 --agent를 지정하세요.')
-            answer = input('사용할 AI: 1) Codex  2) Claude Code  3) 둘 다 [1]: ').strip() or '1'
-            agent = {'1': 'codex', '2': 'claude', '3': 'both'}.get(answer)
+            answer = input('사용할 AI: 1) Codex  2) Claude Code  3) 둘 다  4) Agent 설치 없이 Monitor·Team 사용 [1]: ').strip() or '1'
+            agent = {'1': 'codex', '2': 'claude', '3': 'both', '4': 'none'}.get(answer)
             if agent is None:
-                raise RuntimeError('1, 2, 3 중 선택하세요.')
+                raise RuntimeError('1, 2, 3, 4 중 선택하세요.')
         share = args.share_work
         if prior.exists() and share is None:
             # Existing sharing policy is retained by init; this display is informational.

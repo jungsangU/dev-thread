@@ -27,7 +27,7 @@ add를 제외한 위 변경에는 --revision N --stdin이 필요하다. expected
 
 원격 Git이 없거나 공유를 사용하지 않는 프로젝트에서는 Work를 `.devthread/local/works/{uuid}.yaml`에 자동 저장한다. Git 저장소가 없는 일반 폴더도 지원한다. 같은 UUID·상태·Owner·Revision·품질 계약으로 등록부터 완료까지 진행한다. 추가 저장 명령은 필요하지 않다.
 
-config.work_storage의 local/git을 결정하여 보존한다. local 선택 후 원격을 추가해도 기존 내역을 숨기거나 자동 Push하지 않는다. 로컬 내역이 있으면 명시적 이관 전에 git 저장으로 바꾸는 것을 차단한다. 이관 기능은 아직 미구현이다. 기존 공유 프로젝트의 통신·인증 실패와 원격 삭제는 자동 로컬 전환 사유가 아니다.
+config.work_storage의 local/git을 결정하여 보존한다. local 선택 후 원격을 추가해도 기존 내역을 숨기거나 자동 Push하지 않는다. 로컬 내역이 있으면 명시적 이관 전에 git 저장으로 바꾸는 것을 차단한다. 이관은 [이관 계약](completion-contracts.md)에 정의된 명령으로 수행한다. 기존 공유 프로젝트의 통신·인증 실패와 원격 삭제는 자동 로컬 전환 사유가 아니다.
 
 로컬 갱신은 짧은 잠금과 expected Revision을 확인한 뒤 임시 파일→flush/fsync→atomic replace로 저장한다. 파일 권한은 0600이며 저장 실패는 성공으로 응답하지 않는다. .gitignore와 검증 입력 제외 규칙으로 로컬 내역·로그를 소스 변경과 구분한다. 응답은 storage:local/shared:false다.
 

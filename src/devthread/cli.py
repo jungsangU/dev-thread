@@ -8,6 +8,9 @@ from .install import init, uninstall
 from . import __version__
 from .views import work_view, render
 from . import context, parallel
+from .migration import migrate
+from .activity import publish
+from .integration import record
 
 
 def parser():
@@ -23,12 +26,15 @@ def parser():
     sharing.add_argument('--no-share-work', action='store_false', dest='share_work')
     subs.add_parser('uninstall')
     subs.add_parser('doctor')
-    for name, help_text in [('monitor', 'Show recorded project work'), ('team', 'Show the shared Git work board')]:
+    for name, help_text in [('monitor', 'Show recorded project work'), ('team', 'Show the project work board')]:
         view = subs.add_parser(name, help=help_text)
         view.add_argument('--cached', action='store_true')
         view.add_argument('--json', action='store_true')
         view.add_argument('--web', action='store_true', help='Start the authenticated loopback view')
         view.add_argument('--port', type=int, default=0)
+    publishing = subs.add_parser('activity-publish', help='Opt in to publishing observed activity to Team')
+    publishing.add_argument('url')
+    publishing.add_argument('--watch', action='store_true')
     ctx = subs.add_parser('context').add_subparsers(dest='action', required=True)
     ctx.add_parser('discover')
     ctx.add_parser('show').add_argument('area', choices=context.AREAS, nargs='?')
@@ -37,10 +43,23 @@ def parser():
     save_context.add_argument('--stdin', action='store_true', required=True)
     work = subs.add_parser('work').add_subparsers(dest='action', required=True)
     work.add_parser('add', help='JSON: title, requirements:{purpose,items:[],acceptance:[]}').add_argument('--stdin', action='store_true', required=True)
-    work.add_parser('list').add_argument('--cached', action='store_true')
+    listing = work.add_parser('list')
+    listing.add_argument('--cached', action='store_true')
+    listing.add_argument('--title')
+    migration = work.add_parser('migrate', help='Preview local-to-Git migration, or explicitly apply it')
+    migration.add_argument('--remote')
+    migration.add_argument('--apply', action='store_true')
     selection = work.add_parser('plan')
     selection.add_argument('ids', nargs='*')
     selection.add_argument('--all-pending', action='store_true')
+    history = work.add_parser('history')
+    history.add_argument('id')
+    history.add_argument('--limit', type=int, default=20, choices=range(1, 101), metavar='1–100')
+    for name in ('publish', 'integrate'):
+        status = work.add_parser(name)
+        status.add_argument('id')
+        status.add_argument('--revision', type=int, required=True)
+        status.add_argument('--branch', required=True)
     for name in ('show', 'resolve', 'flush'):
         p = work.add_parser(name)
         p.add_argument('id')
@@ -81,11 +100,13 @@ def execute(args):
             from .dashboard import serve
             return serve(project, team=args.command == 'team', port=args.port)
         return work_view(project, team=args.command == 'team', cached=args.cached)
+    if args.command == 'activity-publish':
+        return publish(project, args.url, watch=args.watch)
     if args.command == 'doctor':
         config = project.config()
         return {'version': __version__, 'python': sys.version.split()[0], 'owner': project.owner(),
                 'work_storage': project.storage_mode(config),
-                'share_work': config['share_work'], 'monitor': 'work_view', 'team': 'shared_git_work_view',
+                'share_work': config['share_work'], 'monitor': 'work_view', 'team': 'project_work_view',
                 'native_hooks': 'UNKNOWN', 'platform': sys.platform}
     if args.command == 'context':
         project.config()
@@ -96,13 +117,23 @@ def execute(args):
         return context.save(project, args.area, decode(sys.stdin.read(1024 * 1024 + 1)))
     if args.command == 'quality':
         return quality(project, args.id, args.session)
+    if args.action == 'migrate':
+        return migrate(project, args.remote, apply=args.apply)
     if args.action == 'plan':
         if bool(args.ids) == args.all_pending:
             raise Error('INVALID', 'Provide work IDs or --all-pending')
         return parallel.plan(project, args.ids, all_pending=args.all_pending)
+    if args.action in ('publish', 'integrate'):
+        return record(project, args.id, args.revision, args.branch, integrate=args.action == 'integrate')
     store = project.store()
+    if args.action == 'history':
+        return store.history(args.id, args.limit)
     if args.action == 'list':
-        return store.list(args.cached)
+        listing = store.list(args.cached)
+        if args.title:
+            query = args.title.casefold()
+            listing['works'] = [row for row in listing['works'] if query in row['title'].casefold()]
+        return listing
     if args.action == 'show':
         return store.read(store.sync(), args.id)
     if args.action == 'resolve':
@@ -133,6 +164,8 @@ def main(argv=None):
         else:
             print(json.dumps({'ok': True, 'result': value}, ensure_ascii=False))
         return 0
+    except KeyboardInterrupt:
+        return 130
     except Error as exc:
         print(json.dumps({'ok': False, 'error': exc.code, 'message': exc.message}, ensure_ascii=False), file=sys.stderr)
         return 2

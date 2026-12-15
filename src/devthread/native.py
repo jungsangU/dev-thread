@@ -15,9 +15,12 @@ Keep ordinary direct development requests direct. Activate managed work when the
 
 - For `init`, run `{command} init` and report the actual storage mode. Run `{command} context discover` and reuse existing context via `context show`. In a brownfield project, read the relevant existing docs and entry points with a bounded discovery pass. Save reviewed areas with `context save AREA --stdin` using summary, refs, and paths. Leave unsupported areas unknown. In greenfield, record only established facts. Do not start a task or generate work records during init.
 - For task registration, translate the user's intent into a Work Record and save it through the Core. Registration ends when a record has been saved.
-- For work status, read the current records and report the requested items, their state and scope.
+- For work status, read the current records and report the requested items, their state and scope. Use work list --title for title filters, work show for UUID details, and work history for revisions.
 - For managed execution or resume, follow the project guide at `.devthread/agent-guide.md`. Read the latest revision, check dependencies and overlap with active work, then obtain the claim or resume result before changing code. Ask only when selection or actual previous-session state cannot be determined.
 - For multiple or all pending tasks, run `{command} work plan ID ...` or `{command} work plan --all-pending`. Check the affected component and API contracts in the source, not only declared paths. Sequence overlapping or uncertain work, use native parallelism for independently reviewed work where available, and claim each execution unit just before it starts. Recheck expanded scope and verify every Work Record separately.
+- Before managed work or an explicit context refresh, inspect context freshness and read only relevant areas. For changed API, feature, architecture or rules, confirm the effect against code before saving affected areas. For brownfield discovery, inspect actual feature entry points, component connections, data flows, integrations, manifests and checks. Report gaps as unknown.
+- Verify work independently before completing. If publication or integration is requested, record the verified Git commit with work publish or run target-branch checks with work integrate. Only report the stage the Core verified.
+- For explicit migration requests, preview work migrate. Apply with --apply only when the user authorized transferring the local records to the selected remote. Resolve UUID conflicts first.
 - For Monitor or Team, use `{command} monitor` or `{command} team`. Report recorded status as such.
 - Run command and JSON steps yourself. Show the user decisions, results and actionable errors in natural language.
 """

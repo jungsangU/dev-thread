@@ -212,8 +212,13 @@ class Project:
         if config.get('share_work') is not True:
             raise Error('CONFIG', 'Work sharing is not authorized')
         if (self.local / 'works').is_dir() and any((self.local / 'works').glob('*.yaml')):
-            raise Error('LOCAL_RECORDS', 'Local records must be explicitly migrated before switching to shared storage')
-        remote = self.remote_url(config['remote'])
+            archived = LocalStore(self).list()['works']
+            if config.get('migrated_local_digest') != digest(archived):
+                raise Error('LOCAL_RECORDS', 'Local records must be migrated before switching to shared storage')
+        return self.git_store(config['remote'])
+
+    def git_store(self, remote_name):
+        remote = self.remote_url(remote_name)
         if not remote:
             raise Error('REMOTE', 'A configured remote is required for Managed Development')
         if not (':' in remote or remote.startswith('/')):
@@ -253,6 +258,10 @@ class LocalStore:
     def mutate(self, work_id, expected, update):
         identifier(work_id)
         with lock(self.project.local / 'works.lock'):
+            if (self.project.local / 'migration-pending.json').exists():
+                raise Error('MIGRATION_PENDING', 'Recheck or resume the migration before changing local work')
+            if self.project.storage_mode(self.project.config()) != 'local':
+                raise Error('CONFLICT', 'Work storage changed; retry the command')
             path = self.path / (work_id + '.yaml')
             if path.is_symlink():
                 raise Error('PATH', 'Symlink work record is not supported')
@@ -268,8 +277,24 @@ class LocalStore:
             new.update(revision=1 if expected is None else expected + 1, storage='local', shared=False,
                        last_operation=uuid7())
             validate(new)
+            if old is not None:
+                revision_file = self.history_directory(work_id) / f"{old['revision']}.yaml"
+                atomic(revision_file, old, as_yaml=True)
             atomic(path, new, as_yaml=True)
             return new
+
+    def history_directory(self, work_id):
+        directory = self.project.local / 'history' / identifier(work_id)
+        if directory.is_symlink() or directory.parent.is_symlink():
+            raise Error('PATH', 'Symlink work history is not supported')
+        return directory
+
+    def history(self, work_id, limit):
+        head = self.read('local', work_id)
+        directory = self.history_directory(work_id)
+        previous = sorted((path for path in directory.glob('*.yaml') if path.stem.isdecimal() and not path.is_symlink()),
+                          key=lambda path: int(path.stem), reverse=True)
+        return [head] + [validate(decode(path.read_text())) for path in previous[:limit - 1]]
 
     def resolve(self, work_id):
         self.read('local', work_id)
@@ -327,6 +352,26 @@ class Store:
         works = [self.read(tip, Path(p).stem) for p in paths if p.startswith('works/') and p.endswith('.yaml')]
         return {'cached': cached, 'tip': tip, 'works': works}
 
+    def work_commit(self, tip, records, message, operation):
+        environment = os.environ.copy()
+        index = self.project.runtime / ('index-' + operation)
+        environment['GIT_INDEX_FILE'] = str(index)
+        try:
+            self.command('read-tree', tip if tip else '--empty', env=environment)
+            for work_id, record in records.items():
+                blob = self.command('hash-object', '-w', '--stdin',
+                                    input=dump(record).encode()).stdout.decode().strip()
+                self.command('update-index', '--add', '--cacheinfo', '100644', blob,
+                             'works/' + work_id + '.yaml', env=environment)
+            tree = self.command('write-tree', env=environment).stdout.decode().strip()
+            email = git(self.project.root, 'config', 'user.email', check=False).stdout.decode().strip() or 'devthread@localhost'
+            args = ['-c', 'user.name=' + self.project.owner(), '-c', 'user.email=' + email, 'commit-tree', tree]
+            if tip:
+                args += ['-p', tip]
+            return self.command(*args, input=(message + '\n').encode()).stdout.decode().strip()
+        finally:
+            index.unlink(missing_ok=True)
+
     def mutate(self, work_id, expected, update):
         identifier(work_id)
         with lock(self.project.runtime / 'store.lock'):
@@ -349,21 +394,7 @@ class Store:
                 validate(new)
                 op = uuid7()
                 new['last_operation'] = op
-                with_index = os.environ.copy()
-                with_index['GIT_INDEX_FILE'] = str(self.project.runtime / ('index-' + op))
-                index = Path(with_index['GIT_INDEX_FILE'])
-                try:
-                    self.command('read-tree', tip if tip else '--empty', env=with_index)
-                    blob = self.command('hash-object', '-w', '--stdin', input=dump(new).encode()).stdout.decode().strip()
-                    self.command('update-index', '--add', '--cacheinfo', '100644', blob, 'works/' + work_id + '.yaml', env=with_index)
-                    tree = self.command('write-tree', env=with_index).stdout.decode().strip()
-                    email = git(self.project.root, 'config', 'user.email', check=False).stdout.decode().strip() or 'devthread@localhost'
-                    args = ['-c', 'user.name=' + self.project.owner(), '-c', 'user.email=' + email, 'commit-tree', tree]
-                    if tip:
-                        args += ['-p', tip]
-                    commit = self.command(*args, input=('DevThread work ' + op + '\n').encode()).stdout.decode().strip()
-                finally:
-                    index.unlink(missing_ok=True)
+                commit = self.work_commit(tip, {work_id: new}, 'DevThread work ' + op, op)
                 atomic(journal_path, {'state': 'unresolved', 'commit': commit, 'work': new, 'base': tip})
                 pushed = self.command('push', self.remote, commit + ':' + BRANCH, check=False)
                 try:
@@ -377,6 +408,24 @@ class Store:
                     raise Error('UNRESOLVED', 'Push acknowledgement could not be confirmed')
                 atomic(journal_path, {'state': 'rejected', 'commit': commit})
             raise Error('CONFLICT', 'Concurrent updates; retry after reviewing shared work')
+
+    def history(self, work_id, limit):
+        tip = self.sync()
+        self.read(tip, work_id)
+        refs = self.command('log', '--format=%H', '-n', str(limit), tip, '--',
+                            'works/' + work_id + '.yaml').stdout.decode().splitlines()
+        history = [dict(self.read(ref, work_id), work_ref=ref) for ref in refs]
+        if self.project.config().get('migrated_local_digest') and len(history) < limit:
+            archive = LocalStore(self.project).history_directory(work_id)
+            older = sorted((path for path in archive.glob('*.yaml') if path.stem.isdecimal() and not path.is_symlink()),
+                           key=lambda path: int(path.stem), reverse=True)
+            for path in older:
+                if len(history) >= limit:
+                    break
+                revision = validate(decode(path.read_text()))
+                if revision['revision'] < history[-1]['revision']:
+                    history.append(dict(revision, archived_local=True))
+        return history
 
     def resolve(self, work_id):
         identifier(work_id)
@@ -593,13 +642,21 @@ def quality(project, work_id, session):
     if work['status'] != 'in_progress':
         raise Error('STATE', 'Work must be in progress')
     checks = project.config().get('checks')
+    result = run_checks(project, checks, work_id)
+    result.update(execution=work['execution']['id'], requirements=digest(work['requirements']))
+    atomic(project.runtime / 'quality' / (work_id + '.json'), result)
+    return result
+
+
+def run_checks(project, checks, log_name):
     if not isinstance(checks, list) or not checks:
         raise Error('QUALITY', 'Configure at least one required check in .devthread/config.yaml')
+    if any(not isinstance(argv, list) or not argv or any(not isinstance(x, str) for x in argv) for argv in checks):
+        raise Error('CONFIG', 'Each check must be an argv list')
+    clean, commit = git_source(project)
     before = snapshot(project)
     results = []
     for index, argv in enumerate(checks):
-        if not isinstance(argv, list) or not argv or any(not isinstance(x, str) for x in argv):
-            raise Error('CONFIG', 'Each check must be an argv list')
         try:
             run = subprocess.run(argv, cwd=project.root, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=300)
             code, stdout, stderr = run.returncode, run.stdout, run.stderr
@@ -608,13 +665,20 @@ def quality(project, work_id, session):
         folder = project.runtime / 'quality'
         folder.mkdir(parents=True, exist_ok=True)
         for name, data in [('stdout', stdout), ('stderr', stderr)]:
-            path = folder / (work_id + '-' + str(index) + '.' + name)
+            path = folder / (log_name + '-' + str(index) + '.' + name)
             path.write_bytes(data)
             os.chmod(path, 0o600)
         # Shared record deliberately excludes stdout, stderr, argv and absolute paths.
         results.append({'check': index, 'definition': digest(argv), 'exit_code': code})
-    result = {'at': now(), 'checks': results, 'exit_code': 0 if all(r['exit_code'] == 0 for r in results) else 1,
-              'before': before, 'after': snapshot(project), 'execution': work['execution']['id'],
-              'requirements': digest(work['requirements']), 'definition': digest(checks), 'source': 'core_execution'}
-    atomic(project.runtime / 'quality' / (work_id + '.json'), result)
-    return result
+    after = snapshot(project)
+    return {'at': now(), 'checks': results, 'exit_code': 0 if all(r['exit_code'] == 0 for r in results) else 1,
+            'before': before, 'after': after, 'source_commit': commit if clean and before == after else None,
+            'definition': digest(checks), 'source': 'core_execution'}
+
+
+def git_source(project):
+    if not project.has_git:
+        return False, None
+    head = git(project.root, 'rev-parse', '--verify', 'HEAD', check=False)
+    status = git(project.root, '--no-optional-locks', 'status', '--porcelain', '--untracked-files=normal', check=False)
+    return head.returncode == 0 and status.returncode == 0 and not status.stdout, head.stdout.decode().strip() or None
