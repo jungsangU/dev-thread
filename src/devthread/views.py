@@ -10,7 +10,7 @@ def work_view(project, *, team=False, cached=False):
     store = project.store()
     local = isinstance(store, LocalStore)
     data = store.list(cached=cached)
-    records = []
+    records, associations = [], []
     for work in data['works']:
         execution = work.get('execution', {})
         result = work.get('result', {})
@@ -18,11 +18,14 @@ def work_view(project, *, team=False, cached=False):
             'id': work['id'], 'title': work['title'], 'status': work['status'],
             'revision': work['revision'], 'owner': work.get('ownership', {}).get('owner'),
             'branch': execution.get('branch'), 'scope': work.get('scope'),
+            'requirements': work.get('requirements'),
+            'result_summary': result.get('summary'),
             'verification': result.get('verification', {}).get('exit_code'),
             'code_published': result.get('code_published'), 'integrated': result.get('integrated'),
             'implementation': work.get('previous_implementation'),
             'handoff': work.get('handoff'),
         }
+        associations.append(dict(entry, recorded_session=execution.get('session')))
         if not team:
             # A recorded claim is not evidence that a process is still connected.
             entry['recorded_session'] = execution.get('session')
@@ -36,6 +39,12 @@ def work_view(project, *, team=False, cached=False):
             if matches:
                 overlaps.append({'work_ids': [left['id'], right['id']], 'declared_paths': matches})
     overview = None
+    if team:
+        from .context import context_document
+        areas = context_document(project)['areas']
+        overview = {'context': {key: {'summary': area['summary'], 'refs': area['refs'], 'base': area['base']}
+                                for key, area in areas.items()},
+                    'development_branch': None, 'integration': None}
     if team and not local and project.has_git:
         config = project.config()
         remote = config.get('remote', 'origin')
@@ -55,8 +64,8 @@ def work_view(project, *, team=False, cached=False):
                 tracked = {'ref': refname, 'commit': commit, 'freshness': 'last_fetched',
                            'project_documents': sorted(documents & {'README.md', 'docs/architecture.md', '.devthread/context.yaml'})}
         checkout = git(project.root, 'branch', '--show-current', check=False)
-        overview = {'development_branch': checkout.stdout.decode().strip() or None, 'integration': tracked}
-    observed = [] if team else sessions(project.root, records)
+        overview.update(development_branch=checkout.stdout.decode().strip() or None, integration=tracked)
+    observed = sessions(project.root, associations) if not team or local else []
     status = None
     if not team and project.has_git:
         status = git(project.root, 'status', '--porcelain=v1', '-z', check=False)

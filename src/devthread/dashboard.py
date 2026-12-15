@@ -2,10 +2,12 @@
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import hmac
 import json
+import os
 import secrets
 
 from .core import Error, add, transition
 from .views import work_view
+from .activity import Presence
 
 PAGE = """<!doctype html>
 <html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
@@ -15,11 +17,11 @@ body{margin:0 auto;max-width:62rem;padding:2rem;color:#eaf2ff;background:#111827
 header,section{margin-bottom:1.25rem;padding:1rem;background:#1e293b;border-radius:.75rem}
 h1,h2{margin:0 0 .7rem}button,input,textarea{font:inherit;padding:.5rem}
 textarea,input{width:100%;box-sizing:border-box;margin:.3rem 0}button{cursor:pointer}
-label{display:block}li{padding:.35rem;overflow-wrap:anywhere}#error{color:#fecaca;white-space:pre-wrap}
+canvas{width:100%;background:#27364d;image-rendering:pixelated;border-radius:.4rem}label{display:block}li{padding:.35rem;overflow-wrap:anywhere}#error{color:#fecaca;white-space:pre-wrap}
 </style>
 <header><h1 id="title">DevThread</h1><button id="refresh">새로고침</button><p id="error" role="status"></p></header>
 <section><h2 id="work-heading">작업</h2><ul id="works"></ul><pre id="overview"></pre></section>
-<section><h2>관측된 활동</h2><ul id="activity"></ul></section>
+<section><h2>관측된 활동</h2><canvas id="office" width="320" height="144" aria-label="관측된 Agent 작업 공간"></canvas><ul id="activity"></ul></section>
 <section id="team" hidden>
 <h2>팀 작업 등록·수정</h2>
 <form id="form">
@@ -47,6 +49,50 @@ function show(id,rows){
     const item=document.createElement('li'); item.textContent=text; return item;
   }));
 }
+const office=element('office');
+const brush=office.getContext('2d');
+const occupants=new Map();
+let currentSessions=[];
+function observeRows(rows) {
+  currentSessions=rows;
+  const keys=new Set();
+  rows.slice(0,12).forEach((row,index)=>{
+    const id=JSON.stringify([row.member,row.agent,row.session]);
+    const destination=20+(index%6)*48;
+    keys.add(id);
+    if(!occupants.has(id)) occupants.set(id,{x:8,offset:index});
+    Object.assign(occupants.get(id),{destination,y:46+Math.floor(index/6)*63,row});
+  });
+  for(const key of occupants.keys()) if(!keys.has(key)) occupants.delete(key);
+}
+function paint(now){
+  const box=(x,y,w,h,color)=>{brush.fillStyle=color;brush.fillRect(x|0,y|0,w,h)};
+  box(0,0,320,144,'#24334c');
+  box(0,19,320,3,'#475d7b');
+  for(let x=0;x<320;x+=16) for(let y=24;y<144;y+=16)
+    if((x/16+(y-24)/16)%2===0) box(x,y,16,16,'#2a3b52');
+  for(let i=0;i<12;i++){
+    const x=14+(i%6)*48,y=51+Math.floor(i/6)*63;
+    box(x,y,28,9,'#b0795d');box(x,y+9,28,3,'#744b44');box(x+15,y-7,9,7,'#839ab1');
+    box(x+16,y-6,7,4,'#384960');box(x+18,y,3,2,'#39475c');
+  }
+  for(const person of occupants.values()){
+    const {row,y,destination}=person;
+    const moving=Math.abs(person.x-destination)>.5;
+    person.x+=(destination-person.x)*.09;
+    const lastWrite=Date.parse(row.last_log_write);
+    const recent=Number.isFinite(lastWrite)&&Date.now()-lastWrite<90000;
+    const typing=recent&&['started','tool_started','tool_finished','patch_applied','responded'].includes(row.activity);
+    const step=(moving||typing)&&Math.floor(now/165)%2===0?1:0;
+    const x=person.x, coat=row.agent==='codex'?'#72c3b6':'#ebaa77';
+    box(x+2,y-13,8,3,'#20243c');box(x+1,y-10,10,6,'#f3cba4');
+    box(x+3,y-4,6,6,coat);box(x+1,y-3,2,4,coat);box(x+9,y-3,2,4+step,coat);
+    box(x+3,y+2,2,3+step,'#1b2232');box(x+7,y+2,2,4-step,'#1b2232');
+    if(recent&&['aborted','error'].includes(row.activity)){box(x+5,y-20,2,4,'#fa7876');box(x+5,y-15,2,1,'#fa7876')}
+  }
+  requestAnimationFrame(paint);
+}
+requestAnimationFrame(paint);
 async function refresh(){
   try {
     const view=await request('/api/view');
@@ -54,9 +100,31 @@ async function refresh(){
     element('title').textContent='DevThread '+(view.view==='team'?'Team':'Monitor');
     element('team').hidden=view.view!=='team';
     element('work-heading').textContent=view.shared?'Git 공유 작업':'이 프로젝트에 저장된 작업';
-    show('works',view.recorded_work.map(w=>w.status+' · '+w.title+' · '+(w.owner||'미할당')+' · '+w.id+' · rev '+w.revision));
+    element('works').replaceChildren(...view.recorded_work.map(work=>{
+      const item=document.createElement('li'), details=document.createElement('details');
+      const summary=document.createElement('summary'), info=document.createElement('pre');
+      summary.textContent=[work.status,work.title,work.owner||'미할당'].join(' · ');
+      info.textContent=JSON.stringify(work,null,2);
+      details.append(summary,info);
+      if(view.view==='team' && !['completed','cancelled'].includes(work.status)){
+        const edit=document.createElement('button');
+        edit.textContent='이 작업 수정';
+        edit.onclick=()=>{
+          const fields=element('form').elements;
+          for(const name of ['id','revision','title']) fields.namedItem(name).value=work[name];
+          fields.namedItem('purpose').value=work.requirements.purpose;
+          for(const name of ['items','acceptance']) fields.namedItem(name).value=work.requirements[name].join('\u005cn');
+          fields.namedItem('title').focus();
+        };
+        details.append(edit);
+      }
+      item.append(details);
+      return item;
+    }));
     element('overview').textContent=JSON.stringify({freshness:view.freshness, counts:view.counts, project:view.project, declared_scope_overlaps:view.declared_scope_overlaps},null,2);
-    show('activity',view.sessions.length?view.sessions.map(s=>s.agent+' · '+s.activity+' · '+JSON.stringify(s.usage)):['관측 데이터 없음']);
+    observeRows(view.sessions);
+    show('activity',currentSessions.length?currentSessions.map(s=>[s.member,s.agent,s.activity,s.mode,s.owner,
+      s.connection,s.usage?JSON.stringify(s.usage):'토큰 미확인'].filter(Boolean).join(' · ')):['관측 데이터 없음']);
   } catch(error){element('error').textContent=error.message}
 }
 element('refresh').onclick=refresh;
@@ -72,14 +140,35 @@ element('form').onsubmit=async event=>{
   }catch(error){element('error').textContent=error.message}
 };
 refresh();
-setInterval(()=>{if(!document.hidden && element('team').hidden) refresh()},5000);
+setInterval(()=>{if(!document.hidden && !element('form').matches(':focus-within') && !document.querySelector('details[open]')) refresh()},5000);
 </script></html>"""
 
 
 def create_server(project, *, team=False, port=0):
     token = secrets.token_urlsafe(32)
+    presence = Presence()
+    publishers = json.loads(os.environ.get('DEVTHREAD_TEAM_PUBLISHERS', '{}')) if team else {}
+    if not isinstance(publishers, dict) or len(publishers) > 100 or any(
+            not name or len(name) > 80 or not isinstance(key, str) or len(key) < 24 or not key.isascii()
+            for name, key in publishers.items()):
+        raise Error('ACTIVITY', 'Expected DEVTHREAD_TEAM_PUBLISHERS as a JSON member-to-token map')
+    if len(set(publishers.values())) != len(publishers):
+        raise Error('ACTIVITY', 'Team publishers require distinct tokens')
 
     class Handler(BaseHTTPRequestHandler):
+        def publisher(self):
+            provided = self.headers.get('Authorization', '').encode()
+            return next((name for name, key in publishers.items()
+                         if hmac.compare_digest(provided, ('Bearer ' + key).encode())), None)
+
+        def read_data(self):
+            if self.headers.get_content_type() != 'application/json':
+                raise ValueError()
+            size = int(self.headers.get('Content-Length', '0'))
+            if not 0 < size <= 65536:
+                raise ValueError()
+            return json.loads(self.rfile.read(size))
+
         def setup(self):
             super().setup()
             self.connection.settimeout(5)
@@ -121,25 +210,39 @@ def create_server(project, *, team=False, port=0):
                 self.output(200, PAGE, html=True)
             elif self.path == '/api/view' and self.authenticated():
                 try:
-                    self.output(200, work_view(project, team=team))
+                    view = work_view(project, team=team)
+                    if team:
+                        view['sessions'].extend(presence.list(view['recorded_work']))
+                        if view['sessions']:
+                            view['agent_activity'] = 'observed'
+                            view['token_usage'] = 'observed' if any(row['usage'] for row in view['sessions']) else 'unknown'
+                    self.output(200, view)
                 except Error as exc:
                     self.output(409, {'error': exc.message})
             elif self.path != '/api/view':
                 self.output(404, {'error': 'Unknown endpoint'})
 
         def do_POST(self):
-            if not self.authorized() or not self.authenticated():
+            if not self.authorized():
+                return
+            if team and self.path == '/api/activity':
+                member = self.publisher()
+                if member is None:
+                    self.output(401, {'error': 'Team publisher token required'})
+                    return
+                try:
+                    presence.update(member, self.read_data())
+                    self.output(200, {'received': True})
+                except (Error, ValueError, TimeoutError):
+                    self.output(400, {'error': 'Invalid activity report'})
+                return
+            if not self.authenticated():
                 return
             if not team or self.path != '/api/work':
                 self.output(405, {'error': 'Work changes require Team'})
                 return
             try:
-                if self.headers.get_content_type() != 'application/json':
-                    raise ValueError()
-                size = int(self.headers.get('Content-Length', '0'))
-                if not 0 < size <= 65536:
-                    raise ValueError()
-                value = json.loads(self.rfile.read(size))
+                value = self.read_data()
                 if not isinstance(value, dict):
                     raise ValueError()
                 work_id = value.get('id')
@@ -161,7 +264,7 @@ def create_server(project, *, team=False, port=0):
 
 
 def serve(project, *, team=False, port=0):
-    work_view(project, team=team)
+    work_view(project, team=team, cached=True)
     server, token = create_server(project, team=team, port=port)
     with server:
         print(f'http://127.0.0.1:{server.server_port}/#{token}', flush=True)
