@@ -177,6 +177,8 @@ function workRow(work) {
   const head = node("summary");
   head.append(node("strong", work.title), node("span", `${states[work.status]} · ${work.owner || "맡은 사람 없음"}`, "muted"));
   item.append(head, threadLine(work), requirementList(work));
+  const followups = view.recorded_work.filter(other => Object.values(other.relations || {}).some(ids => ids.includes(work.id)));
+  if (followups.length) item.append(node("p", "후속·관련 작업: " + followups.map(other => other.title).join(", "), "muted"));
   return item;
 }
 
@@ -214,8 +216,10 @@ function dayLabel(value) {
 
 function renderHistory(sessions) {
   const days = Map.groupBy(sessions, (session) => dayLabel(session.last_log_write));
-  refill(byId("history"), sessions.length ? [...days].map(([day, rows]) => lane(day, "", rows.map(sessionRow)))
-    : [node("p", "끝난 세션이 없습니다.", "muted")]);
+  const past = view.recorded_work.filter(work => ["completed", "cancelled"].includes(work.status));
+  const sessionLanes = sessions.length ? [...days].map(([day, rows]) => lane(day, "", rows.map(sessionRow)))
+    : [node("p", "끝난 세션이 없습니다.", "muted")];
+  refill(byId("history"), [...sessionLanes, lane("완료·취소 작업", `${past.length}개`, past.map(workRow))].filter(Boolean));
 }
 
 function render() {
@@ -226,7 +230,7 @@ function render() {
   }
   byId("now").hidden = page !== "now";
   byId("history").hidden = page !== "history";
-  byId("place").replaceChildren(node("strong", view.project_name), ` · 작업 ${view.shared ? "Git 공유" : "로컬 저장"}`);
+  byId("place").replaceChildren(node("strong", view.project_name), ` · 작업 ${view.shared ? (view.storage === "team" ? "Team 공유" : "Git 공유") : "로컬 저장"}`);
   if (page === "history") {
     renderHistory(sessions);
     return;
@@ -260,7 +264,7 @@ function render() {
   const open = view.recorded_work.slice().reverse().filter((work) => ["in_progress", "suspended", "pending"].includes(work.status))
     .sort((a, b) => (a.status === "pending") - (b.status === "pending"));
   refill(byId("around"), [
-    lane("남은 작업", `${open.length}개`, open.slice(0, 6).map(workRow)),
+    lane("남은 작업", `${open.length}개`, open.map(workRow)),
     lane("겹치는 범위", "", view.declared_scope_overlaps.map((overlap) => overlapNote(overlap, view.recorded_work))),
   ].filter(Boolean));
 }
@@ -280,7 +284,7 @@ async function refresh() {
       view = await api("/api/view");
       render();
       byId("status").className = "push";
-      byId("status").textContent = `${new Date().toLocaleTimeString("ko")} 확인`;
+      byId("status").textContent = `${new Date().toLocaleTimeString("ko")} 관측 · ${view.freshness === "unavailable" ? "공유 연결 미확인" : view.freshness === "cached" ? "저장된 작업 정보" : "작업 최신 조회"}`;
     }
   } catch (error) {
     byId("status").className = "push bad";

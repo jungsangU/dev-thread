@@ -19,6 +19,7 @@ def plan(project, ids, *, all_pending=False):
         scope = work.get('scope')
         declared_dependencies = scope.get('dependencies', []) if isinstance(scope, dict) else []
         dependencies = [item for item in declared_dependencies if isinstance(item, str)] if isinstance(declared_dependencies, list) else []
+        dependencies = list(dict.fromkeys(dependencies + work.get('relations', {}).get('depends_on', [])))
         pending_dependencies = [item for item in dependencies if by_id.get(item, {}).get('status') != 'completed']
         conflicts = []
         for other in {row['id']: row for row in selected + active}.values():

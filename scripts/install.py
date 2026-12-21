@@ -8,12 +8,18 @@ from pathlib import Path
 import shlex
 import subprocess
 import sys
+import shutil
+import tempfile
 import venv
 
 MARKER = '# DevThread managed project launcher'
 
 
 def launcher_bytes(python):
+    if os.name == 'nt':
+        executable = str(python).replace('%', '%%')
+        return ('@echo off\r\nsetlocal DisableDelayedExpansion\r\ncd /d "%~dp0" || exit /b 1\r\n'
+                f'"{executable}" -X utf8 -I -m devthread.cli %*\r\nexit /b %errorlevel%\r\n').encode('utf-8')
     return ('#!/bin/sh\n' + MARKER + '\ncd -- "$(dirname -- "$0")" || exit 1\nexec ' +
             shlex.quote(str(python)) + ' -I -m devthread.cli "$@"\n').encode()
 
@@ -52,7 +58,8 @@ def install(source, target, cache, agent, share, *, action='install', yes=False,
         raise RuntimeError('배포 폴더와 다른 앱 프로젝트 폴더를 지정하세요. 신규 프로젝트는 빈 폴더를 준비하세요.')
     if (target / '.devthread').is_symlink():
         raise RuntimeError('심볼릭 링크인 앱 관리 폴더를 보존합니다.')
-    runner = target / 'devthread'
+    filename = 'devthread.cmd' if os.name == 'nt' else 'devthread'
+    runner = target / filename
     record = target / '.devthread/launcher.json'
     if record.is_symlink():
         raise RuntimeError('사용자가 구성한 심볼릭 링크 설치 기록을 보존합니다.')
@@ -74,7 +81,7 @@ def install(source, target, cache, agent, share, *, action='install', yes=False,
         fingerprint.update(path.relative_to(source).as_posix().encode())
         fingerprint.update(path.read_bytes())
     environment = cache / ('core-' + fingerprint.hexdigest()[:20]) / 'venv'
-    python = environment / 'bin/python'
+    python = environment / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
     print('배포 원본: ' + str(source))
     print('적용할 앱 프로젝트: ' + str(target))
     print('앱에 배치: ' + str(target / '.devthread') + ', ' + str(runner))
@@ -84,11 +91,16 @@ def install(source, target, cache, agent, share, *, action='install', yes=False,
     if not yes and ask('위 위치에 설치할까요? [Y/n]: ').strip().lower() not in ('', 'y', 'yes'):
         return {'cancelled': True}
     if not (environment.parent / '.ready').exists():
-        venv.EnvBuilder(with_pip=True, system_site_packages=offline).create(environment)
+        wheelhouse = source / 'wheelhouse'
+        bundled = offline and wheelhouse.is_dir()
+        venv.EnvBuilder(with_pip=True, system_site_packages=offline and not bundled).create(environment)
         command = [str(python), '-m', 'pip', '--disable-pip-version-check', 'install']
-        if offline:
-            command += ['--no-index', '--no-deps', '--no-build-isolation']
-        checked([*command, str(source)])
+        if bundled:
+            checked([*command, '--no-index', '--find-links', str(wheelhouse), 'dev-thread'])
+        else:
+            if offline:
+                command += ['--no-index', '--no-deps', '--no-build-isolation']
+            checked([*command, str(source)])
         checked([str(python), '-I', '-m', 'devthread.cli', '--version'])
         (environment.parent / '.ready').write_text(fingerprint.hexdigest())
     probe = subprocess.run(['git', '-C', str(target), 'rev-parse', '--show-toplevel'], capture_output=True, text=True)
@@ -97,21 +109,52 @@ def install(source, target, cache, agent, share, *, action='install', yes=False,
     elif Path(probe.stdout.strip()).resolve() != target:
         raise RuntimeError('선택한 앱 폴더는 상위 Git 저장소 내부입니다. 실제 프로젝트 루트를 지정하세요.')
     code = ('from devthread.install import init; import json,sys; '
-            'r=init(sys.argv[1],"origin",sys.argv[2].split(",") if sys.argv[2] else [],sys.argv[3]=="yes",command="./devthread"); '
+            'r=init(sys.argv[1],"origin",sys.argv[2].split(",") if sys.argv[2] else [],sys.argv[3]=="yes",command=sys.argv[4]); '
             'print(json.dumps(r,ensure_ascii=False))')
     agents = {'both': 'codex,claude', 'none': ''}.get(agent, agent)
-    linked = checked([str(python), '-I', '-c', code, str(target), agents, 'yes' if share else 'no'], capture_output=True, text=True)
-    linked_result = json.loads(linked.stdout)
+    # Keep a durable snapshot of the managed files before the project cutover.
+    managed = [runner, record, target / '.devthread/installation.json', target / '.devthread/config.yaml',
+               target / '.devthread/agent-guide.md', target / '.devthread/context.yaml',
+               target / 'AGENTS.md', target / 'CLAUDE.md',
+               target / '.agents/skills/dev-thread/SKILL.md', target / '.claude/skills/dev-thread/SKILL.md']
+    cache.mkdir(parents=True, exist_ok=True)
+    backup = Path(tempfile.mkdtemp(prefix='project-backup-', dir=cache))
+    existing = set()
+    for path in managed:
+        if path.is_file() and not any(parent.is_symlink() for parent in (path, *path.parents)):
+            destination = backup / path.relative_to(target)
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(path, destination)
+            existing.add(path)
+    local = target / '.devthread/local'
+    if local.is_dir() and not local.is_symlink():
+        shutil.copytree(local, backup / '.devthread/local', symlinks=True)
+    try:
+        linked = checked([str(python), '-I', '-c', code, str(target), agents, 'yes' if share else 'no', '.\\devthread.cmd' if os.name == 'nt' else './devthread'], capture_output=True, text=True)
+        linked_result = json.loads(linked.stdout)
+        runner.write_bytes(launcher_bytes(python))
+        runner.chmod(0o755)
+        record.write_text(json.dumps({'launcher_hash': hashlib.sha256(runner.read_bytes()).hexdigest(),
+                                      'environment': str(environment), 'agent': agent, 'filename': filename}, ensure_ascii=False))
+    except Exception:
+        for path in managed:
+            if any(parent.is_symlink() for parent in (path, *path.parents)):
+                continue
+            if path in existing:
+                shutil.copy2(backup / path.relative_to(target), path)
+            elif path.is_file():
+                path.unlink()
+        raise
+    if not installed:
+        shutil.rmtree(backup)
+    else:
+        print('업데이트 이전 관리 데이터 백업: ' + str(backup))
     connection = linked_result.get('work_connection', {})
     if connection.get('storage') == 'local':
         print('작업 자동 저장 위치: ' + str(target / connection['path']) + ' (로컬 전용)')
     if share and not connection.get('ready'):
         print('Work 원격 연결 미완료: ' + connection.get('reason', '원격 연결을 확인하세요.'))
         print('직접 개발은 가능하며, 신규 관리 작업은 원격 연결 후 실행할 수 있습니다.')
-    runner.write_bytes(launcher_bytes(python))
-    runner.chmod(0o755)
-    record.write_text(json.dumps({'launcher_hash': hashlib.sha256(runner.read_bytes()).hexdigest(),
-                                  'environment': str(environment), 'agent': agent}, ensure_ascii=False))
     # Instructions must name the pinned project command, without depending on PATH.
     cache.mkdir(parents=True, exist_ok=True)
     (cache / 'last-project.json').write_text(json.dumps({'project': str(target)}, ensure_ascii=False))

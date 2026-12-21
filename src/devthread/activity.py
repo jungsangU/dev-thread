@@ -6,7 +6,7 @@ import os
 import threading
 import time
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlencode
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from .core import Error
@@ -60,12 +60,18 @@ def sanitize(rows):
 class Presence:
     def __init__(self):
         self.members = {}
+        self.observed = {}
         self.lock = threading.Lock()
 
     def update(self, member, rows):
         rows = sanitize(rows)
         with self.lock:
             self.members[member] = (time.monotonic(), rows)
+            self.observed[member] = datetime.now().astimezone().isoformat()
+
+    def last_observed(self):
+        with self.lock:
+            return dict(self.observed)
 
     def list(self, work):
         owners = {row['id']: row['owner'] for row in work}
@@ -93,10 +99,12 @@ def publish(project, url, *, watch=False):
     if not token:
         raise Error('ACTIVITY', 'Set DEVTHREAD_TEAM_PUBLISH_TOKEN to your Team publisher token')
     opener = build_opener(NoRedirects())
+    project_id = project.config().get('team_project')
+    suffix = '?' + urlencode({'project': project_id}) if project_id else ''
     while True:
         observed = work_view(project, cached=True)
         payload = sanitize(sorted(observed['sessions'], key=lambda row: row['last_log_write'], reverse=True)[:48])
-        request = Request(url.rstrip('/') + '/api/activity', data=json.dumps(payload).encode(),
+        request = Request(url.rstrip('/') + '/api/activity' + suffix, data=json.dumps(payload).encode(),
                           headers={'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json'})
         try:
             with opener.open(request, timeout=10) as response:

@@ -1,4 +1,4 @@
-# Phase 1 현재 계약
+# Core Work·Context 계약 (0.2.0)
 
 ## Work와 상태
 
@@ -53,7 +53,7 @@ fingerprint는 HEAD, 추적·미추적 비무시 파일의 실제 내용·실행
 
 complete는 필수 검사 성공·전후 fingerprint 일치·현재 fingerprint 일치·요구사항/실행/검사 정의 불변을 확인한다. acceptance_evidence는 Agent 의미 판단이며 Core 실행 결과와 별개다. 검증 결과를 사람이 임의 편집할 수 있는 로컬 환경에서 서명된 부인방지 증거라고 표현하지 않는다.
 
-Development Completed만 Completed 상태로 기록한다. code_published:false, integrated:false가 기본이고 Work branch Push를 source 공개로 간주하지 않는다. 이 버전에는 공개/통합 상태를 자동 검증하여 true로 올리는 기능이 없다.
+Development Completed만 Completed 상태로 기록한다. code_published:false, integrated:false가 기본이고 Work branch Push를 source 공개로 간주하지 않는다. 0.2.0은 명시적 `work publish`와 `work integrate`로 원격 대상과 실제 품질 검증을 확인한다. 변경 동일성 비교와 선택적 Work UUID 참조 계약은 completion-contracts.md를 따른다.
 
 ## 설치 한 줄·실행 한 줄
 
@@ -87,3 +87,8 @@ init은 Git 프로젝트 또는 일반 프로젝트 폴더에서 실행한다. �
 같은 프로젝트의 로컬 Agent와 Team이 서로의 저장 결과를 읽는다. 앱을 다시 열어도 기록은 유지된다. 뒤늦게 원격을 연결해도 기존 로컬 기록을 자동 이관하거나 업로드하지 않는다. 로컬 모드에서 다른 PC로의 Git 공유·인계 및 원격 통합 브랜치 상태는 제공되지 않는다. Team 웹은 두 모드 모두 기존 루프백 인증을 사용한다.
 
 Monitor는 읽기 전용이다. 기록된 실행 세션과 현재 연결은 별개이며, 관측할 수 있는 Agent 활동과 토큰만 표시한다.
+
+
+## 0.2.0 확장 계약
+
+[제품 요구사항](product-requirements.md) 및 [Team 연결·저장·인증](team.md)의 Work 관계, Team 파일 저장, 배포와 연결 전환 계약을 현재 설계에 적용한다. 실행 기준 Commit은 squash 및 rebase 변경 비교의 근거로 보존한다. 검증 결과가 이전 기준과 일치하지 않으면 미확인 상태를 유지한다.

@@ -250,6 +250,22 @@ def candidates(base, pattern):
 
 def same_process(pid, started):
     """Whether the process that wrote the entry is still running, rather than one reusing its number."""
+    if sys.platform == 'win32':
+        import ctypes
+        from ctypes import wintypes
+        kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+        kernel.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+        kernel.OpenProcess.restype = wintypes.HANDLE
+        kernel.GetExitCodeProcess.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
+        kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+        handle = kernel.OpenProcess(0x1000, False, pid)
+        if not handle:
+            return False
+        try:
+            code = wintypes.DWORD()
+            return bool(kernel.GetExitCodeProcess(handle, ctypes.byref(code)) and code.value == 259)
+        finally:
+            kernel.CloseHandle(handle)
     try:
         os.kill(pid, 0)
     except PermissionError:
@@ -262,7 +278,7 @@ def same_process(pid, started):
         shown = subprocess.run(['/bin/ps', '-o', 'lstart=', '-p', str(pid)], capture_output=True, text=True, timeout=2,
                                env={'TZ': 'UTC', 'LC_ALL': 'C'}).stdout
     except (OSError, subprocess.SubprocessError):
-        return True
+        return False
     return shown.split() == started.split()
 
 

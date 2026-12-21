@@ -1,10 +1,10 @@
-# DevThread v0.1.0
+# DevThread v0.2.0
 
 Manage Work. Develop Freely.
 
 Codex·Claude Code의 자연어 개발 방식을 유지하면서 작업 등록·공유·소유권·검증 결과를 관리하는 독립 CLI입니다. Core는 Agent나 LLM을 실행하지 않습니다.
 
-현재 상태: Phase 1 Core와 프로젝트 선택형 설치를 구현했습니다. 실제 검증 결과와 제약은 아래 문서에 기록합니다. 네이티브 Agent 등록 검증은 실행 환경 접근 제한(Codex)과 인증 부재(Claude)로 미확인입니다. 전체 Phase 1 실사용 판정은 **NOT_APPLICABLE**입니다. [실제 검증 결과](docs/design/validation.md)를 확인하세요.
+현재 제품은 프로젝트 Native Skill, Local/Git/Team Work Store, 독립 Monitor 및 다중 프로젝트 Team을 제공한다. [구현·검증 대응표](docs/design/coverage.md)에서 지원 범위와 검증 결과를 확인할 수 있다.
 
 ## 설치 한 줄, 실행 한 줄
 
@@ -43,7 +43,7 @@ python3 devthread install
 python3 devthread update
 ```
 
-Python 3.11 이상과 Git이 필요합니다. 기본 `python3`가 구버전이면 지원되는 설치 Python을 자동 탐색합니다. 의존 패키지 설치는 내부에서 처리하며 전역 Python·셸 설정·PATH는 수정하지 않습니다. 기존 앱 코드와 Agent 규칙, 사용자가 수정한 실행 파일을 보존합니다. 현재 검증 플랫폼은 macOS/POSIX입니다.
+Python 3.11 이상과 Git이 필요합니다. 기본 `python3`가 구버전이면 지원되는 설치 Python을 자동 탐색합니다. 의존 패키지 설치는 내부에서 처리하며 전역 Python·셸 설정·PATH는 수정하지 않습니다. 기존 앱 코드와 Agent 규칙, 사용자가 수정한 실행 파일을 보존합니다. Windows는 배포 폴더에서 `python scripts/install.py install`을 실행합니다. Linux·WSL은 위 명령을 사용합니다. 실제 플랫폼 검증은 설계서에 기록합니다.
 
 Git 원격이 없으면 **작업 내역을 `.devthread/local/works/`에 자동 저장**합니다. Git 저장소 자체가 없는 폴더에서도 등록·수정·진행·검증·완료를 사용할 수 있으며 재실행 후 내역이 유지됩니다. 별도 저장 옵션은 필요하지 않습니다.
 
@@ -122,3 +122,26 @@ JSON
 ```
 
 [설계 목차](docs/design/README.md) · [기능별 상태](docs/design/validation.md) · [라이선스/출처](THIRD_PARTY_NOTICES.md)
+
+
+## 독립 Team 서버와 오프라인 설치
+
+팀 운영자가 설치한 제품에서 `./devthread team-admin --data TEAM_DATA serve`를 실행하면 다중 프로젝트 Team 서버가 시작됩니다. 원격 운영은 HTTPS 인증서와 키 및 origin을 지정합니다. 프로젝트 등록, 관리자·개발자 발급, 접근 설정 방법은 [Team 연결 계약](docs/design/team.md)을 따릅니다. 개발자 앱에서는 관리자가 제공한 프로젝트 UUID와 개인 웹 키로 명시적으로 연결합니다. Git이 없는 팀 프로젝트도 Team Store를 선택할 수 있습니다.
+
+폐쇄망 배포본은 wheelhouse가 포함된 폴더에서 `python3 devthread install --offline` 한 줄로 설치하고 Codex 또는 Claude Code에서 동일한 Native Skill로 시작합니다. 배포본 빌드 및 Windows·Docker 안내는 [버전·배포 계약](docs/design/versions.md)을 확인하세요.
+
+Team 초기 운영은 관리용 앱 폴더에 Agent 없이 설치한 후 최초 관리자만 한 번 발급합니다. 아래 `TEAM_DATA`는 관리자가 선택한 서버 데이터 디렉터리입니다.
+
+```sh
+printf '%s\n' '{"name":"Administrator","username":"admin","role":"admin"}' | ./devthread team-admin --data TEAM_DATA member --stdin
+./devthread team-admin --data TEAM_DATA serve
+```
+
+발급된 웹 키는 `TEAM_DATA/issued/`에서 확인합니다. 브라우저에 개인 웹 키로 접속해 프로젝트와 개발자를 등록합니다. 운영 서버는 `serve`에 `--host 0.0.0.0 --cert CERT --key KEY --origin https://TEAM_HOST:8765`를 추가합니다. Docker 사용 시 아래와 같이 실행하고 관리 키를 같은 데이터 볼륨에서 관리합니다.
+
+```sh
+docker build -t devthread:0.2.0 .
+docker run --rm -p 8765:8765 -v TEAM_DATA:/data devthread:0.2.0
+```
+
+개발자는 개인 웹 키로 `team-connect`를 실행하고, 관리자가 부여한 별도 발행 키로 `activity-publish --watch`를 실행합니다. 일반 개발과 작업 관리는 기존 Native Skill에서 계속 수행합니다.

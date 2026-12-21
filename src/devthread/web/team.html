@@ -13,16 +13,17 @@
   <header class="bar">
     <h1 class="brand"><svg viewBox="0 0 40 22" aria-hidden="true"><path d="M2 16C9 16 9 6 20 6s11 10 18 10"/><circle cx="20" cy="6" r="3.6"/></svg>DevThread Team</h1>
     <p id="place" class="place"></p>
-    <p id="status" role="status"></p>
+    <select id="project-select" aria-label="프로젝트 전환" hidden></select><button id="team-settings" hidden>관리 설정</button><p id="status" role="status"></p>
     <button type="button" id="add" class="primary push">작업 등록</button>
   </header>
   <form id="gate" class="gate" hidden>
-    <h2>열쇠가 포함된 주소가 필요합니다</h2>
+    <h2>팀 접속 키가 필요합니다</h2>
     <p id="gate-reason" role="alert"></p>
-    <p>터미널에서 <code>./devthread team --web</code>을 실행하면 나오는 주소를 <code>#</code> 뒤까지 전부 복사해 붙여 넣어 주세요.</p>
-    <label>출력된 주소<input id="gate-address" autocomplete="off" spellcheck="false" placeholder="http://127.0.0.1:…/#…" required></label>
+    <p>원격 Team은 관리자에게 발급받은 개인 웹 키를 입력하세요. 로컬에서는 <code>./devthread team --web</code> 실행 주소 전체를 사용할 수 있습니다.</p>
+    <label>개인 웹 키 또는 실행 주소<input id="gate-address" type="password" autocomplete="off" spellcheck="false" placeholder="http://127.0.0.1:…/#…" required></label>
     <button class="primary">열기</button>
   </form>
+  <section id="team-summary" hidden aria-label="전체 프로젝트 요약"></section>
   <main>
       <section aria-labelledby="office-heading">
         <h2 id="office-heading" class="sr">사무실</h2>
@@ -61,6 +62,23 @@
       <label>완료 기준, 한 줄에 하나<textarea name="acceptance" rows="3" required></textarea></label>
       <p id="form-error" role="alert"></p>
       <div class="actions"><button type="button" data-close>취소</button><button id="save" class="primary">저장</button></div>
+    </form>
+  </dialog>
+  <dialog id="settings-dialog" aria-label="Team 관리 설정">
+    <button id="settings-close" class="close" aria-label="닫기">✕</button>
+    <h2>Team 관리 설정</h2><p id="settings-status" role="status"></p>
+    <div id="settings-members"></div>
+    <form id="settings-form">
+      <label>관리 작업<select name="action"><option value="project">프로젝트 등록</option><option value="member">개발자 등록</option><option value="assign">참여 프로젝트 변경</option><option value="disconnect">프로젝트 연결 해제</option><option value="rotate">개발자 키 재발급</option><option value="revoke">개발자 키 폐기</option></select></label>
+      <label>프로젝트 또는 개발자 이름<input name="name"></label>
+      <label>기존 프로젝트 또는 개발자 UUID<input name="id"></label>
+      <label>저장소<select name="storage"><option value="git">Git Store</option><option value="team">Team Store</option></select></label>
+      <label>Git 원격 URL<input name="repository"></label>
+      <label>기준 브랜치<input name="base" value="main"></label>
+      <label>Git Username<input name="username"></label>
+      <label>역할<select name="role"><option value="developer">개발자</option><option value="admin">관리자</option></select></label>
+      <label>참여 프로젝트 UUID 목록 (줄마다 하나)<textarea name="projects" rows="3"></textarea></label>
+      <button class="primary">적용</button>
     </form>
   </dialog>
 </body>

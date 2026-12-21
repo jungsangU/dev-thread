@@ -5,6 +5,7 @@ import json
 import sys
 from .core import Project, LocalStore, Error, atomic, decode, dump
 
+from . import __version__
 from .native import sync_skills, remove_skills
 
 START = '<!-- devthread:start -->'
@@ -27,7 +28,8 @@ def connection(project, share):
         if isinstance(store, LocalStore):
             return {'ready': True, 'storage': 'local', 'shared': False, 'path': '.devthread/local/works'}
         tip = store.sync()
-        return {'ready': True, 'storage': 'git', 'shared': True, 'tip': tip}
+        return {'ready': True, 'storage': project.storage_mode(project.config()), 'shared': True,
+                'tip': None if isinstance(tip, list) else tip}
     except Error as exc:
         return {'ready': False, 'error': exc.code, 'reason': exc.message}
 
@@ -65,10 +67,9 @@ def init(root, remote, agents, share, *, command=None):
                 entry['inserted'] = replacement
                 entry['after_hash'] = hashlib.sha256(path.read_bytes()).hexdigest()
             manifest.update(command=command, guide_hash=hashlib.sha256(guide.read_bytes()).hexdigest())
-        old_skills = manifest.get('skills')
         sync_skills(project, manifest)
-        if command != old_command or old_skills != manifest['skills']:
-            atomic(marker, manifest)
+        manifest['core_version'] = __version__
+        atomic(marker, manifest)
         return {'initialized': True, 'existing': True, 'discovery': 'reused; no full reanalysis',
                 'work_connection': connection(project, config.get('share_work') is True)}
     if project.config_path.exists() or (folder / 'agent-guide.md').exists():
@@ -89,7 +90,7 @@ def init(root, remote, agents, share, *, command=None):
         prefix = '\n\n' if before and not before.endswith('\n\n') else ''
         inserted = prefix + instruction(command) + '\n'
         plan.append((path, before, inserted))
-    manifest = {'schema_version': 1, 'command': command, 'files': [{'path': path.name} for path, _, _ in plan]}
+    manifest = {'schema_version': 1, 'core_version': __version__, 'command': command, 'files': [{'path': path.name} for path, _, _ in plan]}
     sync_skills(project, manifest, apply=False)
     project.config_path.write_text(dump(config))
     guide = folder / 'agent-guide.md'
@@ -147,13 +148,17 @@ def uninstall(root):
     preserved = remove_skills(project, manifest)
     launcher_record = folder / 'launcher.json'
     if launcher_record.exists():
-        launcher = project.root / 'devthread'
-        expected = json.loads(launcher_record.read_text())['launcher_hash']
+        installed = json.loads(launcher_record.read_text())
+        filename = installed.get('filename', 'devthread')
+        if filename not in ('devthread', 'devthread.cmd'):
+            raise Error('CONFIG', 'Invalid launcher record')
+        launcher = project.root / filename
+        expected = installed['launcher_hash']
         if launcher.is_file() and not launcher.is_symlink() and hashlib.sha256(launcher.read_bytes()).hexdigest() == expected:
             launcher.unlink()
             launcher_record.unlink()
         elif launcher.exists() or launcher.is_symlink():
-            preserved.append('devthread')
+            preserved.append(filename)
     for entry in manifest['files']:
         path = project.root / entry['path']
         if path.is_symlink() or not path.exists():

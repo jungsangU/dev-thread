@@ -1,4 +1,4 @@
-/* DevThread identity shared by Monitor and Team: forest green with a coral signal. */
+/* Shared interface structure; each screen defines its SpecThread palette. */
 :root { --radius: 8px; font: 15px/1.5 "Pretendard", "Apple SD Gothic Neo", "Noto Sans KR", system-ui, sans-serif; color: var(--ink); background: var(--ground); }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }

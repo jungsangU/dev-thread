@@ -2,6 +2,7 @@
 from pathlib import Path, PurePosixPath
 import hashlib
 import os
+import re
 
 from .core import Error, atomic, decode, git, lock
 
@@ -84,8 +85,12 @@ def candidates(project):
             'top_level': sorted({name.split('/')[0] for name in user_files})[:50]}
 
 
+def valid_area(area):
+    return area in AREAS or isinstance(area, str) and re.fullmatch(r'features/[A-Za-z0-9_-]{1,80}', area) is not None
+
+
 def save(project, area, payload):
-    if area not in AREAS:
+    if not valid_area(area):
         raise Error('CONTEXT', 'Unknown context area')
     summary = payload.get('summary', '')
     refs = payload.get('refs', [])
@@ -98,8 +103,12 @@ def save(project, area, payload):
         raise Error('CONTEXT', 'Record at least one existing source or document reference')
     with lock(project.runtime / 'context.lock'):
         state = context_document(project)
+        related = payload.get('related_features', state['areas'].get(area, {}).get('related_features', []))
+        if not isinstance(related, list) or any(not isinstance(name, str) or not name.startswith('features/') or name == area or name not in state['areas'] for name in related):
+            raise Error('CONTEXT', 'Related features must identify existing distinct feature areas')
         state['areas'][area] = {'summary': summary, 'refs': refs, 'paths': paths,
-                                'base': head(project), 'evidence': evidence(project, paths)}
+                                'base': head(project), 'evidence': evidence(project, paths),
+                                'related_features': sorted(set(related))}
         atomic(context_path(project), state, as_yaml=True)
     return {'saved': area, 'path': '.devthread/context.yaml'}
 
@@ -109,7 +118,9 @@ def inspect(project, area=None):
     names = inventory(project)
     current = head(project)
     result = {}
-    for key in (area,) if area else AREAS:
+    if area and not valid_area(area):
+        raise Error('CONTEXT', 'Unknown context area')
+    for key in (area,) if area else (*AREAS, *sorted(set(state['areas']) - set(AREAS))):
         entry = state['areas'].get(key)
         if entry is None:
             result[key] = {'freshness': 'unknown'}
@@ -121,10 +132,10 @@ def inspect(project, area=None):
         changed = sorted(path for path in set(old) | set(new) if old.get(path) != new.get(path))
         diverged = bool(base and current and base != current and
                         git(project.root, 'merge-base', '--is-ancestor', base, current, check=False).returncode)
-        # A changed HEAD can affect the area indirectly, even if named evidence is unchanged.
-        result[key] = {'freshness': 'needs_review' if changed or base != current else 'verified',
+        result[key] = {'freshness': 'needs_review' if changed else 'verified',
+                       'head_changed': base != current,
                        'base': base, 'changed_paths': changed, 'diverged': diverged,
-                       'refs': entry['refs']}
+                       'refs': entry['refs'], 'related_features': entry.get('related_features', [])}
         if area:
             result[key]['summary'] = entry['summary']
     return {'head': current, 'areas': result}

@@ -91,14 +91,30 @@ def atomic(path, value, *, as_yaml=False, raw=False):
 
 @contextmanager
 def lock(path):
-    import fcntl
+    import sys
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open('a') as stream:
-        fcntl.flock(stream, fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            fcntl.flock(stream, fcntl.LOCK_UN)
+    if sys.platform == 'win32':
+        import msvcrt
+        with path.open('a+b') as stream:
+            stream.seek(0, os.SEEK_END)
+            if stream.tell() == 0:
+                stream.write(b'\0')
+                stream.flush()
+            stream.seek(0)
+            msvcrt.locking(stream.fileno(), msvcrt.LK_LOCK, 1)
+            try:
+                yield
+            finally:
+                stream.seek(0)
+                msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
+    else:
+        import fcntl
+        with path.open('a') as stream:
+            fcntl.flock(stream, fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(stream, fcntl.LOCK_UN)
 
 def git(cwd, *args, input=None, check=True, env=None):
     try:
@@ -170,7 +186,7 @@ class Project:
 
     def storage_mode(self, config):
         selected = config.get('work_storage')
-        if selected not in (None, 'local', 'git'):
+        if selected not in (None, 'local', 'git', 'team'):
             raise Error('CONFIG', 'Unknown work storage')
         if selected:
             return selected
@@ -187,6 +203,10 @@ class Project:
         return value
 
     def owner(self, *, local=False):
+        if self.config_path.is_file():
+            config = self.config()
+            if self.storage_mode(config) == 'team':
+                return text(config.get('team_username'), 'Team Git Username')
         name = git(self.root, 'config', 'user.name', check=False).stdout.decode().strip()
         if name:
             return name
@@ -198,6 +218,9 @@ class Project:
     def store(self):
         config = self.config()
         mode = self.storage_mode(config)
+        if mode == 'team':
+            from .team_store import RemoteStore
+            return RemoteStore(self, config)
         if mode == 'local':
             self.prepare_local()
             if config.get('work_storage') is None:
@@ -231,6 +254,7 @@ class Project:
 class LocalStore:
     """Durable per-project records; uses the same state, revision and quality contracts."""
     remote = None
+    storage, shared = 'local', False
 
     def __init__(self, project):
         self.project = project
@@ -252,7 +276,7 @@ class LocalStore:
         return validate(decode(path.read_text()))
 
     def list(self, cached=False):
-        return {'storage': 'local', 'shared': False, 'cached': False, 'tip': 'local',
+        return {'storage': self.storage, 'shared': self.shared, 'cached': False, 'tip': self.storage,
                 'works': [self.read('local', path.stem) for path in sorted(self.path.glob('*.yaml'))]}
 
     def mutate(self, work_id, expected, update):
@@ -260,7 +284,7 @@ class LocalStore:
         with lock(self.project.local / 'works.lock'):
             if (self.project.local / 'migration-pending.json').exists():
                 raise Error('MIGRATION_PENDING', 'Recheck or resume the migration before changing local work')
-            if self.project.storage_mode(self.project.config()) != 'local':
+            if self.project.storage_mode(self.project.config()) != self.storage:
                 raise Error('CONFLICT', 'Work storage changed; retry the command')
             path = self.path / (work_id + '.yaml')
             if path.is_symlink():
@@ -274,9 +298,11 @@ class LocalStore:
                 if old['revision'] != expected:
                     raise Error('CONFLICT', 'Work revision changed; review latest work')
             new = update(json.loads(json.dumps(old)))
-            new.update(revision=1 if expected is None else expected + 1, storage='local', shared=False,
+            new.update(revision=1 if expected is None else expected + 1, storage=self.storage, shared=self.shared,
                        last_operation=uuid7())
             validate(new)
+            from .relations import verify
+            verify(new, self.list()['works'])
             if old is not None:
                 revision_file = self.history_directory(work_id) / f"{old['revision']}.yaml"
                 atomic(revision_file, old, as_yaml=True)
@@ -352,7 +378,7 @@ class Store:
         works = [self.read(tip, Path(p).stem) for p in paths if p.startswith('works/') and p.endswith('.yaml')]
         return {'cached': cached, 'tip': tip, 'works': works}
 
-    def work_commit(self, tip, records, message, operation):
+    def work_commit(self, tip, records, message, operation, *, metadata=None):
         environment = os.environ.copy()
         index = self.project.runtime / ('index-' + operation)
         environment['GIT_INDEX_FILE'] = str(index)
@@ -363,6 +389,9 @@ class Store:
                                     input=dump(record).encode()).stdout.decode().strip()
                 self.command('update-index', '--add', '--cacheinfo', '100644', blob,
                              'works/' + work_id + '.yaml', env=environment)
+            for name, value in (metadata or {}).items():
+                blob = self.command('hash-object', '-w', '--stdin', input=dump(value).encode()).stdout.decode().strip()
+                self.command('update-index', '--add', '--cacheinfo', '100644', blob, name, env=environment)
             tree = self.command('write-tree', env=environment).stdout.decode().strip()
             email = git(self.project.root, 'config', 'user.email', check=False).stdout.decode().strip() or 'devthread@localhost'
             args = ['-c', 'user.name=' + self.project.owner(), '-c', 'user.email=' + email, 'commit-tree', tree]
@@ -371,6 +400,15 @@ class Store:
             return self.command(*args, input=(message + '\n').encode()).stdout.decode().strip()
         finally:
             index.unlink(missing_ok=True)
+
+    def authority(self, tip):
+        result = self.command('show', tip + ':authority.yaml', check=False) if tip else None
+        return decode(result.stdout.decode()) if result is not None and result.returncode == 0 else None
+
+    def require_writable(self, tip):
+        authority = self.authority(tip)
+        if authority and authority.get('storage') != 'git':
+            raise Error('MIGRATION_PENDING', 'Git Work Store moved; reconnect to the official store')
 
     def mutate(self, work_id, expected, update):
         identifier(work_id)
@@ -382,6 +420,7 @@ class Store:
                     raise Error('UNRESOLVED', 'Resolve the prior push before another mutation')
             for _ in range(4):
                 tip = self.sync()
+                self.require_writable(tip)
                 old = self.read(tip, work_id) if expected is not None else None
                 if old is not None and old['revision'] != expected:
                     raise Error('CONFLICT', 'Work revision changed; review latest work')
@@ -392,6 +431,11 @@ class Store:
                 new = update(json.loads(json.dumps(old)))
                 new['revision'] = expected + 1 if expected is not None else 1
                 validate(new)
+                if 'relations' in new:
+                    from .relations import verify
+                    paths = self.command('ls-tree', '-r', '--name-only', tip).stdout.decode().splitlines() if tip else []
+                    verify(new, [self.read(tip, Path(path).stem) for path in paths
+                                 if path.startswith('works/') and path.endswith('.yaml')])
                 op = uuid7()
                 new['last_operation'] = op
                 commit = self.work_commit(tip, {work_id: new}, 'DevThread work ' + op, op)
@@ -415,6 +459,15 @@ class Store:
         refs = self.command('log', '--format=%H', '-n', str(limit), tip, '--',
                             'works/' + work_id + '.yaml').stdout.decode().splitlines()
         history = [dict(self.read(ref, work_id), work_ref=ref) for ref in refs]
+        if len(history) < limit:
+            archived = self.command('ls-tree', '--name-only', tip + ':history/' + work_id, check=False)
+            names = sorted((name for name in archived.stdout.decode().splitlines() if name.endswith('.yaml') and name[:-5].isdecimal()), key=lambda name: int(name[:-5]), reverse=True)
+            for name in names:
+                if len(history) >= limit:
+                    break
+                previous = validate(decode(self.command('show', tip + ':history/' + work_id + '/' + name).stdout.decode()))
+                if previous['revision'] < history[-1]['revision']:
+                    history.append(previous)
         if self.project.config().get('migrated_local_digest') and len(history) < limit:
             archive = LocalStore(self.project).history_directory(work_id)
             older = sorted((path for path in archive.glob('*.yaml') if path.stem.isdecimal() and not path.is_symlink()),
@@ -487,6 +540,9 @@ def add(project, payload):
                   'created_by': project.owner(), 'created_at': now(), 'requirements': payload.get('requirements'), 'status': 'pending'}
         if 'scope' in payload:
             result['scope'] = payload['scope']
+        if 'relations' in payload:
+            from .relations import parse
+            result['relations'] = parse(payload['relations'])
         return result
     return project.store().mutate(work_id, None, update)
 
@@ -499,6 +555,7 @@ def transition(project, work_id, revision, action, payload, *, queue_offline=Tru
             work['ownership'] = {'owner': project.owner(), 'claimed_at': now()}
             work['execution'] = {'id': uuid7(), 'session': text(payload.get('session'), 'session'), 'active': True,
                                  'initial_snapshot': snapshot(project),
+                                 'base_commit': git(project.root, 'rev-parse', '--verify', 'HEAD', check=False).stdout.decode().strip() or None,
                                  'branch': git(project.root, 'branch', '--show-current', check=False).stdout.decode().strip() or ('DETACHED' if project.has_git else 'LOCAL')}
             work['status'] = 'in_progress'
         elif action == 'resume':
@@ -508,7 +565,8 @@ def transition(project, work_id, revision, action, payload, *, queue_offline=Tru
             if work.get('execution', {}).get('active') and payload.get('previous_stopped') is not True:
                 raise Error('SESSION', 'Confirm prior execution has stopped before resuming')
             work['execution'] = {'id': uuid7(), 'session': text(payload.get('session'), 'session'), 'active': True,
-                                 'initial_snapshot': work.get('execution', {}).get('initial_snapshot')}
+                                 'initial_snapshot': work.get('execution', {}).get('initial_snapshot'),
+                                 'base_commit': work.get('execution', {}).get('base_commit')}
             work['status'] = 'in_progress'
         elif action == 'suspend':
             owned(project, work, text(payload.get('session'), 'session'))
@@ -552,6 +610,20 @@ def transition(project, work_id, revision, action, payload, *, queue_offline=Tru
                 work.pop('ownership', None)
                 work['status'] = 'pending'
                 return work
+            if project.storage_mode(project.config()) == 'team':
+                if payload.get('code_delivered') is not True:
+                    raise Error('UNSHARED_CODE', 'Confirm how code is delivered outside DevThread')
+                work['execution']['active'] = False
+                info = {'storage': 'team', 'remaining': text(payload.get('remaining'), 'remaining requirements'),
+                        'delivery': text(payload.get('delivery'), 'code delivery reference')}
+                if action == 'handoff':
+                    work['handoff'] = dict(info, to=text(payload.get('to'), 'recipient Git Username'))
+                    work['status'] = 'suspended'
+                else:
+                    work['previous_implementation'] = info
+                    work.pop('ownership', None)
+                    work['status'] = 'pending'
+                return work
             if isinstance(project.store(), LocalStore):
                 if action == 'handoff':
                     raise Error('LOCAL_ONLY', 'Cross-developer handoff requires shared Git storage')
@@ -586,12 +658,17 @@ def transition(project, work_id, revision, action, payload, *, queue_offline=Tru
             info = work.get('handoff', {})
             if state != 'suspended' or info.get('to') != project.owner():
                 raise Error('OWNER', 'No handoff addressed to this Git Username')
-            if git(project.root, 'status', '--porcelain').stdout.strip():
-                raise Error('UNSHARED_CODE', 'Use a clean checkout of the handoff commit')
-            if git(project.root, 'rev-parse', 'HEAD').stdout.decode().strip() != info['commit']:
-                raise Error('UNSHARED_CODE', 'Check out the published handoff commit first')
+            if info.get('storage') == 'team':
+                if payload.get('code_delivered') is not True:
+                    raise Error('UNSHARED_CODE', 'Confirm delivery of the implementation')
+            else:
+                if git(project.root, 'status', '--porcelain').stdout.strip():
+                    raise Error('UNSHARED_CODE', 'Use a clean checkout of the handoff commit')
+                if git(project.root, 'rev-parse', 'HEAD').stdout.decode().strip() != info['commit']:
+                    raise Error('UNSHARED_CODE', 'Check out the published handoff commit first')
             work['ownership'] = {'owner': project.owner(), 'claimed_at': now()}
-            work['execution'] = {'id': uuid7(), 'session': text(payload.get('session'), 'session'), 'active': True}
+            work['execution'] = {'id': uuid7(), 'session': text(payload.get('session'), 'session'), 'active': True,
+                                 'base_commit': work.get('execution', {}).get('base_commit')}
             work['status'] = 'in_progress'
             work['accepted_handoff'] = work.pop('handoff')
         elif action == 'cancel':
@@ -609,7 +686,7 @@ def transition(project, work_id, revision, action, payload, *, queue_offline=Tru
                 raise Error('STATE', 'Terminal work is immutable')
             if state != 'pending':
                 owned(project, work)
-            for key in ('title', 'requirements', 'scope'):
+            for key in ('title', 'requirements', 'scope', 'relations'):
                 if key in payload:
                     work[key] = payload[key]
             work['needs_review'] = state != 'pending'
@@ -620,9 +697,9 @@ def transition(project, work_id, revision, action, payload, *, queue_offline=Tru
     try:
         return store.mutate(work_id, revision, update)
     except Error as exc:
-        if exc.code != 'OFFLINE' or action != 'complete' or not queue_offline:
+        if exc.code not in ('OFFLINE', 'UNRESOLVED') or action != 'complete' or not queue_offline:
             raise
-        tip = store.command('rev-parse', '--verify', 'refs/devthread/remote').stdout.decode().strip()
+        tip = store.list(cached=True).get('works') if getattr(store, 'storage', None) == 'team' else store.command('rev-parse', '--verify', 'refs/devthread/remote').stdout.decode().strip()
         cached = store.read(tip, work_id)
         if cached['revision'] != revision:
             raise Error('CONFLICT', 'Cached revision differs')
@@ -637,7 +714,8 @@ def quality(project, work_id, session):
     except Error as exc:
         if exc.code != 'OFFLINE':
             raise
-        work = store.read(store.command('rev-parse', 'refs/devthread/remote').stdout.decode().strip(), work_id)
+        tip = store.list(cached=True).get('works') if getattr(store, 'storage', None) == 'team' else store.command('rev-parse', 'refs/devthread/remote').stdout.decode().strip()
+        work = store.read(tip, work_id)
     owned(project, work, session)
     if work['status'] != 'in_progress':
         raise Error('STATE', 'Work must be in progress')

@@ -2,16 +2,30 @@
 from collections import Counter
 from pathlib import PurePosixPath
 
-from .core import LocalStore, git
+from .core import Error, git
 from .observation import sessions
 
 MODES = {'managed': '관리 개발', 'direct': '직접 개발', 'mixed': '관리·직접 혼합', 'unknown': '개발 방식 미확인'}
 
 
 def work_view(project, *, team=False, cached=False):
-    store = project.store()
-    local = isinstance(store, LocalStore)
-    data = store.list(cached=cached)
+    storage = project.storage_mode(project.config())
+    local = storage == 'local'
+    store = None
+    unavailable = False
+    try:
+        store = project.store()
+        storage = getattr(store, 'storage', 'git')
+        data = store.list(cached=cached)
+    except Error as exc:
+        if team or exc.code not in ('OFFLINE', 'REMOTE', 'GIT_FAILED', 'GIT_UNAVAILABLE', 'AUTH'):
+            raise
+        unavailable = True
+        try:
+            data = store.list(cached=True) if store is not None else {'works': [], 'tip': None, 'cached': True}
+        except Error:
+            data = {'works': [], 'tip': None, 'cached': True}
+    local = storage == 'local'
     records, associations = [], []
     for work in data['works']:
         execution = work.get('execution', {})
@@ -22,6 +36,7 @@ def work_view(project, *, team=False, cached=False):
             'revision': work['revision'], 'owner': work.get('ownership', {}).get('owner'),
             'branch': execution.get('branch'), 'scope': work.get('scope'),
             'requirements': work.get('requirements'),
+            'relations': work.get('relations', {}),
             'result_summary': result.get('summary'),
             'verification': result.get('verification', {}).get('exit_code'),
             'code_published': result.get('code_published'), 'integrated': result.get('integrated'),
@@ -45,10 +60,10 @@ def work_view(project, *, team=False, cached=False):
     if team:
         from .context import context_document
         areas = context_document(project)['areas']
-        overview = {'context': {key: {'summary': area['summary'], 'refs': area['refs'], 'base': area['base']}
+        overview = {'context': {key: {'summary': area['summary'], 'refs': area['refs'], 'base': area['base'], 'related_features': area.get('related_features', [])}
                                 for key, area in areas.items()},
                     'development_branch': None, 'integration': None}
-    if team and not local and project.has_git:
+    if team and storage == 'git' and project.has_git:
         config = project.config()
         remote = config.get('remote', 'origin')
         target = config.get('integration_branch')
@@ -68,6 +83,8 @@ def work_view(project, *, team=False, cached=False):
                            'project_documents': sorted(documents & {'README.md', 'docs/architecture.md', '.devthread/context.yaml'})}
         checkout = git(project.root, 'branch', '--show-current', check=False)
         overview.update(development_branch=checkout.stdout.decode().strip() or None, integration=tracked)
+    if team and hasattr(project, 'overview'):
+        overview = project.overview()
     observed = sessions(project.root, associations) if not team or local else []
     if team:
         # What a session is working on stays in the Monitor of its own computer.
@@ -76,8 +93,8 @@ def work_view(project, *, team=False, cached=False):
     status = None
     if not team and project.has_git:
         status = git(project.root, 'status', '--porcelain=v1', '-z', check=False)
-    return {'view': 'team' if team else 'monitor', 'project_name': project.root.name, 'member': project.owner(), 'storage': 'local' if local else 'git',
-            'shared': not local, 'freshness': 'cached' if data['cached'] else 'current', 'ref': data['tip'],
+    return {'view': 'team' if team else 'monitor', 'project_name': project.root.name, 'member': project.owner(), 'storage': storage,
+            'shared': not local, 'freshness': 'unavailable' if unavailable else ('cached' if data['cached'] else 'current'), 'ref': data['tip'],
             'counts': dict(Counter(row['status'] for row in records)),
             'recorded_work': records, 'declared_scope_overlaps': overlaps,
             'agent_activity': 'observed' if observed else 'unknown',

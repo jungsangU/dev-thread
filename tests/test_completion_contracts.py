@@ -113,6 +113,94 @@ class CompletionContracts(unittest.TestCase):
         self.assertEqual(work['result']['integration']['verification']['exit_code'], 0)
         self.assertEqual(len(self.project.store().history(work['id'], 5)), 5)
 
+    def test_squashed_commit_requires_matching_change_and_target_checks(self):
+        config = self.project.config()
+        config.update(work_storage='git', share_work=True, integration_branch='main',
+                      checks=[[sys.executable, '-c', 'assert True']])
+        self.project.config_path.write_text(dump(config))
+        git(self.root, 'add', '.')
+        git(self.root, 'commit', '-m', 'Base')
+        git(self.root, 'push', 'origin', 'main')
+        git(self.root, 'checkout', '-b', 'feature')
+        work = add(self.project, REQUEST)
+        work = transition(self.project, work['id'], 1, 'claim', {'session': 'native'})
+        (self.root / 'feature.txt').write_text('Implemented\n')
+        git(self.root, 'add', 'feature.txt')
+        git(self.root, 'commit', '-m', 'Change feature')
+        quality(self.project, work['id'], 'native')
+        work = transition(self.project, work['id'], 2, 'complete',
+                          {'session': 'native', 'summary': 'Done', 'acceptance_evidence': ['Observed']})
+        git(self.root, 'checkout', 'main')
+        git(self.root, 'merge', '--squash', 'feature')
+        git(self.root, 'commit', '-m', 'Squashed', '-m', 'DevThread-Work: ' + work['id'])
+        git(self.root, 'push', 'origin', 'main')
+        work = record(self.project, work['id'], 3, 'refs/heads/main', integrate=True)
+        self.assertEqual(work['result']['publication']['linkage']['method'], 'exact_patch')
+        self.assertTrue(work['result']['integrated'])
+
+    def test_feature_context_ignores_unrelated_commit(self):
+        from devthread import context
+        (self.root / 'feature.txt').write_text('Feature')
+        git(self.root, 'add', '.')
+        git(self.root, 'commit', '-m', 'Base')
+        context.save(self.project, 'features/example', {'summary': 'Feature', 'refs': ['feature.txt'], 'paths': []})
+        (self.root / 'unrelated.txt').write_text('Unrelated')
+        git(self.root, 'add', 'unrelated.txt')
+        git(self.root, 'commit', '-m', 'Unrelated')
+        current = context.inspect(self.project, 'features/example')['areas']['features/example']
+        self.assertTrue(current['head_changed'])
+        self.assertEqual(current['freshness'], 'verified')
+        (self.root / 'feature.txt').write_text('Changed')
+        self.assertEqual(context.inspect(self.project, 'features/example')['areas']['features/example']['freshness'], 'needs_review')
+        context.save(self.project, 'features/related', {'summary':'Related', 'refs':['feature.txt'], 'related_features':['features/example']})
+        self.assertEqual(context.inspect(self.project, 'features/related')['areas']['features/related']['related_features'], ['features/example'])
+
+    def test_git_detach_fences_other_clients_and_preserves_history(self):
+        from devthread.migration import migrate_local
+        config = self.project.config()
+        config.update(work_storage='git', share_work=True)
+        self.project.config_path.write_text(dump(config))
+        work = add(self.project, REQUEST)
+        work = transition(self.project, work['id'], 1, 'edit', {'title':'Edited'})
+        shared = self.project.store()
+        self.assertFalse(migrate_local(self.project)['applied'])
+        self.assertTrue(migrate_local(self.project, apply=True)['applied'])
+        self.assertEqual([row['revision'] for row in self.project.store().history(work['id'], 10)], [2, 1])
+        with self.assertRaises(Error):
+            shared.mutate(work['id'], 2, lambda row: row)
+
+    def test_rebase_with_multiple_work_trailers(self):
+        config = self.project.config()
+        config.update(work_storage='git', share_work=True, integration_branch='main',
+                      checks=[[sys.executable, '-c', 'assert True']])
+        self.project.config_path.write_text(dump(config))
+        git(self.root, 'add', '.')
+        git(self.root, 'commit', '-m', 'Base')
+        git(self.root, 'push', 'origin', 'main')
+        git(self.root, 'checkout', '-b', 'feature')
+        works = [add(self.project, dict(REQUEST, title=title)) for title in ('One', 'Two')]
+        for row in works:
+            transition(self.project, row['id'], 1, 'claim', {'session': row['id']})
+        (self.root / 'feature.txt').write_text('Shared feature\n')
+        git(self.root, 'add', 'feature.txt')
+        git(self.root, 'commit', '-m', 'Combined work', '-m', '\n'.join('DevThread-Work: ' + row['id'] for row in works))
+        for row in works:
+            quality(self.project, row['id'], row['id'])
+            transition(self.project, row['id'], 2, 'complete', {'session': row['id'], 'summary':'Done', 'acceptance_evidence':['Observed']})
+        git(self.root, 'checkout', 'main')
+        (self.root / 'unrelated.txt').write_text('Unrelated\n')
+        git(self.root, 'add', 'unrelated.txt')
+        git(self.root, 'commit', '-m', 'Main advanced')
+        git(self.root, 'checkout', 'feature')
+        git(self.root, 'rebase', 'main')
+        git(self.root, 'checkout', 'main')
+        git(self.root, 'merge', '--ff-only', 'feature')
+        git(self.root, 'push', 'origin', 'main')
+        for row in works:
+            result = record(self.project, row['id'], 3, 'refs/heads/main', integrate=True)
+            self.assertEqual(result['result']['publication']['linkage']['method'], 'exact_patch')
+            self.assertTrue(result['result']['integrated'])
+
 
 class TeamActivity(unittest.TestCase):
     def test_minimum_activity_and_expiry(self):

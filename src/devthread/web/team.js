@@ -7,9 +7,9 @@ const sheets = [
 ];
 // Jacket tints give each member a DevThread outfit on the shared sprite sheets.
 const appearances = [
-  { character: 0, tint: [-50, 22, -6] }, { character: 1, tint: [74, -6, -34] }, { character: 2, tint: [-40, 26, 20] },
-  { character: 0, tint: [86, 8, -30] }, { character: 1, tint: [-30, 30, 0] }, { character: 2, tint: [60, 44, -60] },
-  { character: 0, tint: [0, 0, 0] }, { character: 1, tint: [0, 0, 0] },
+  { character: 0, tint: [0, 0, 0] }, { character: 1, tint: [0, 0, 0] }, { character: 2, tint: [0, 0, 0] },
+  { character: 0, tint: [32, 12, -19] }, { character: 1, tint: [36, -10, 8] }, { character: 2, tint: [1, -22, -25] },
+  { character: 0, tint: [28, 16, -19] }, { character: 1, tint: [-12, 11, -14] },
 ];
 const jackets = [
   (r, g, b) => r - g >= -4 && r - g <= 21 && g - b > 12 && g - b < 58,
@@ -121,26 +121,33 @@ function seat() {
 
 function statusOf(person) {
   if (person.sessions.length) return phaseOf(person.sessions[0]);
-  return person.active ? "작업 맡음" : "쉬는 중";
+  return person.active ? "작업 맡음 · 활동 미확인" : "활동 미확인";
 }
 
 function renderOffice() {
+  const previousSeats = seating;
   seat();
   refill(byId("office"), people.filter((person) => seating.has(person.name)).map((person) => {
     const { home: [x, y], pose, facing } = seating.get(person.name);
     const actor = node("button", undefined, "actor");
     actor.type = "button";
     actor.dataset.key = person.name;
-    actor.title = person.name;
+    actor.title = person.name + (person.lastSeen ? ` · 마지막 연결 ${new Date(person.lastSeen).toLocaleString("ko")}` : " · 연결 미확인");
     actor.setAttribute("aria-pressed", String(focus === person.name));
     actor.style.left = `${x}%`;
     actor.style.top = `${y}%`;
     actor.style.zIndex = Math.round(y);
     if (pose === "type") actor.classList.add("seated");
+    if (person.sessions.some(session => ["작업", "검사"].includes(phaseOf(session)))) actor.classList.add("observed-working");
     const label = node("span", undefined, "label");
     label.append(node("b", person.name), node("small", statusOf(person)));
     actor.append(sprite(person.name, pose, facing), label);
     actor.addEventListener("click", () => { focus = focus === person.name ? null : person.name; render(); });
+    const previous = previousSeats.get(person.name);
+    if (previous && (previous.home[0] !== x || previous.home[1] !== y)) {
+      actor.animate([{left: `${previous.home[0]}%`, top: `${previous.home[1]}%`},
+                     {left: `${x}%`, top: `${y}%`}], {duration: 950, easing: "ease-in-out"});
+    }
     return actor;
   }));
   const outside = people.length - seating.size;
@@ -150,7 +157,7 @@ function renderOffice() {
 
 const works = () => view.recorded_work;
 const workById = (id) => works().find((work) => work.id === id);
-const dependenciesOf = (work) => (Array.isArray(work.scope?.dependencies) ? work.scope.dependencies : [])
+const dependenciesOf = (work) => [...new Set([...(work.scope?.dependencies || []), ...(work.relations?.depends_on || [])])]
   .filter((id) => workById(id)?.status !== "completed");
 
 function workButton(work, text) {
@@ -230,7 +237,7 @@ function renderProject() {
   const { integration, development_branch: branch, context } = view.project;
   const rows = [["이 PC의 작업 브랜치", branch || "확인할 수 없음"],
     ["통합 브랜치", integration ? `${integration.ref.replace("refs/remotes/", "")} @ ${integration.commit.slice(0, 8)} (마지막으로 가져온 시점)` : "아직 가져온 원격 브랜치가 없음"]];
-  if (integration) rows.push(["통합 브랜치의 문서", integration.project_documents.join(", ") || "README 등 기준 문서 없음"]);
+  if (integration) rows.push(["통합 브랜치의 문서", (integration.project_documents || []).join(", ") || "README 등 기준 문서 없음"]);
   const notes = Object.entries(context).filter(([, area]) => area.summary || area.refs?.length).map(([key, area]) => {
     const note = node("details", undefined, "area");
     note.dataset.key = key;
@@ -238,9 +245,10 @@ function renderProject() {
     head.append(node("strong", areas[key] || key), node("span", area.summary || "", "preview"));
     note.append(head, node("p", area.summary));
     if (area.refs?.length) note.append(node("code", `근거: ${area.refs.join(", ")}`));
+    if (area.related_features?.length) note.append(node("p", `연결 기능: ${area.related_features.join(", ")}`));
     return note;
   });
-  refill(byId("project"), [facts(rows), ...(notes.length ? [node("h3", "이 PC에 정리된 내용"), ...notes] : [])]);
+  refill(byId("project"), [facts(rows), ...(notes.length ? [node("h3", "공식 Project Context"), ...notes] : [])]);
 }
 
 let tab = "collaboration";
@@ -300,12 +308,14 @@ function renderDetail() {
   if (work.branch) rows.push(["브랜치", work.branch]);
   const paths = Array.isArray(work.scope?.paths) ? work.scope.paths : [];
   if (paths.length) rows.push(["작업 범위", paths]);
+  const followups = works().filter(other => Object.values(other.relations || {}).some(targets => targets.includes(work.id)));
+  if (followups.length) rows.push(["후속·관련 작업", followups.map(row=>row.title+' · '+row.id)]);
   const sessions = view.sessions.filter((session) => session.work_id === work.id);
   if (sessions.length) rows.push(["관측된 활동", sessions.map((session) =>
     [session.member, agentName(session), activities[session.activity], tokenLabel(session)].filter(Boolean).join(" · "))]);
   const columns = group("detail-columns", requirementList(work), facts(rows));
   const actions = [];
-  if (!["completed", "cancelled"].includes(work.status)) {
+  if (work.status === "pending") {
     const edit = node("button", "요구사항 고치기", "primary");
     edit.type = "button";
     edit.addEventListener("click", () => openForm(work));
@@ -326,7 +336,7 @@ function openForm(work) {
     values.acceptance.value = work.requirements.acceptance.join("\n");
   }
   byId("form-title").textContent = work ? "요구사항 고치기" : "새 작업 등록";
-  byId("form-note").textContent = view?.shared ? "저장하면 Git으로 팀에 공유됩니다. 비밀번호나 키 같은 민감한 내용은 적지 마세요."
+  byId("form-note").textContent = view?.shared ? "저장하면 공식 작업 저장소를 통해 팀에 공유됩니다. 비밀번호나 키 같은 민감한 내용은 적지 마세요."
     : "이 프로젝트 폴더에만 저장됩니다.";
   byId("form-error").textContent = "";
   byId("detail").hidden = true;
@@ -362,14 +372,15 @@ function render() {
   };
   for (const work of works()) if (work.owner) entryFor(work.owner).active ||= work.status === "in_progress";
   // Without Team publishers, local sessions belong to whoever runs this project.
-  for (const session of view.sessions.filter(isRecent)) entryFor(session.member || view.member).sessions.push(session);
+  for (const session of view.sessions.filter(isRecent)) entryFor(session.member_username || session.member || view.member).sessions.push(session);
+  for (const [name, stamp] of Object.entries(view.last_observed || {})) entryFor(name).lastSeen = stamp;
   people = [...entries.values()].sort((a, b) => a.name.localeCompare(b.name));
   for (const person of people) {
     person.sessions.sort((a, b) => b.last_log_write.localeCompare(a.last_log_write));
     person.active ||= person.sessions.length > 0;
   }
   if (focus && !entries.has(focus)) focus = null;
-  byId("place").replaceChildren(node("strong", view.project_name), ` · 작업 ${view.shared ? "Git 공유" : "이 PC에만 저장"}`);
+  byId("place").replaceChildren(node("strong", view.project_name), ` · 작업 ${view.shared ? (view.storage === "team" ? "Team 공유" : "Git 공유") : "이 PC에만 저장"}`);
   renderOffice();
   renderCollaboration();
   renderBoard();
@@ -383,7 +394,74 @@ byId("filter").addEventListener("click", () => { focus = null; render(); });
 byId("query").addEventListener("input", () => view && renderBoard());
 for (const button of document.querySelectorAll("[data-close]")) button.addEventListener("click", () => dialog.close());
 
+let multiProject = undefined;
+const selectProject = byId('project-select');
+async function loadProjects() {
+  try {
+    multiProject = await api('/api/projects');
+  } catch (error) {
+    if (multiProject === undefined) multiProject = null;
+    return;
+  }
+  if (location.hash) history.replaceState(null, '', location.pathname + location.search);
+  selectProject.hidden = false;
+  byId('team-summary').hidden = false;
+  byId('team-settings').hidden = multiProject.role !== 'admin';
+  const list = multiProject.projects;
+  if (!list.some(project => project.id === selectedTeamProject)) selectedTeamProject = list[0]?.id || null;
+  selectProject.replaceChildren(...list.map(project => {
+    const option = node('option', project.name);
+    option.value = project.id;
+    return option;
+  }));
+  selectProject.value = selectedTeamProject || '';
+  const summary = byId('team-summary');
+  summary.replaceChildren(node('h2', '전체 프로젝트'), ...list.map(project => {
+    const counts = project.counts;
+    return node('p', project.name + ' · ' + (counts ? Object.entries(counts).map(([name, count]) => (states[name] || name) + ' ' + count).join(' / ') || '등록 작업 0' : '진행 상태 미확인'));
+  }));
+}
+selectProject.addEventListener('change', () => {
+  selectedTeamProject = selectProject.value;
+  focus = null;
+  if (dialog.open) dialog.close();
+  load().catch(error => { byId('status').textContent = error.message; });
+});
+const settings = byId('settings-dialog');
+byId('team-settings').onclick = async () => {
+  settings.showModal();
+  try {
+    const members = await api('/api/admin/members');
+    byId('settings-members').replaceChildren(...members.map(row => node('p',
+      row.name + ' · ' + row.username + ' · ' + row.role + ' · ' + row.id)));
+  } catch (error) { byId('settings-status').textContent = error.message; }
+};
+byId('settings-close').onclick = () => settings.close();
+byId('settings-form').onsubmit = async event => {
+  event.preventDefault();
+  const fields = new FormData(event.target);
+  const action = fields.get('action');
+  const payload = Object.fromEntries(fields);
+  payload.base_branch = payload.base;
+  payload.projects = payload.projects.split('\n').map(x=>x.trim()).filter(Boolean);
+  if (action === 'revoke') payload.revoke = true;
+  try {
+    const result = await api('/api/admin/' + (action === 'revoke' ? 'rotate' : action), payload);
+    byId('settings-status').textContent = result.issued_file
+      ? '인증 키가 Team 서버의 issued 폴더에 생성됐습니다. 관리자에게 안전하게 전달받으세요.'
+      : '저장했습니다.';
+    await loadProjects();
+    await load();
+  } catch(error) { byId('settings-status').textContent = error.message; }
+};
 async function load() {
+  if (multiProject !== null) await loadProjects();
+  if (multiProject && !selectedTeamProject) {
+    byId('status').textContent = '참여 프로젝트가 없습니다.';
+    byId('add').disabled = true;
+    return;
+  }
+  byId('add').disabled = false;
   view = await api("/api/view");
   render();
   byId("status").className = "";

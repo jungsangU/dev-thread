@@ -2,12 +2,11 @@
 
 const byId = (id) => document.getElementById(id);
 
-// The key stays in the address, so that copying it to another browser keeps working.
+// Remember the key for this browser tab. The remote Team removes it from the address.
 const storageKey = "devthread-key";
 const token = location.hash.slice(1) || sessionStorage.getItem(storageKey) || "";
 if (token) {
   sessionStorage.setItem(storageKey, token);
-  if (!location.hash) history.replaceState(null, "", `#${token}`);
 }
 addEventListener("hashchange", () => location.reload());
 
@@ -21,14 +20,18 @@ function showGate(message) {
 byId("gate").addEventListener("submit", (event) => {
   event.preventDefault();
   const value = byId("gate-address").value.trim();
-  const key = value.split("#")[1];
+  const key = value.includes('#') ? value.split('#')[1] : value;
   if (!key) byId("gate-reason").textContent = "주소에 # 뒷부분이 없습니다. 끝까지 복사해 주세요.";
   else if (/^http:\/\/127\.0\.0\.1:\d+\/?#/.test(value) && new URL(value).origin !== location.origin) location.href = value;
   else if (key === location.hash.slice(1)) location.reload();
   else location.hash = key;
 });
 
+let selectedTeamProject = null;
 async function api(path, body) {
+  if (selectedTeamProject && ['/api/view', '/api/work'].includes(path)) {
+    path += '?project=' + encodeURIComponent(selectedTeamProject);
+  }
   const options = { headers: { Authorization: "Bearer " + token }, signal: AbortSignal.timeout(30000) };
   if (body) {
     options.method = "POST";
@@ -153,6 +156,11 @@ function threadLine(work) {
 function requirementList(work) {
   const rows = [["목적", [work.requirements.purpose]], ["요구사항", work.requirements.items], ["완료 기준", work.requirements.acceptance]];
   if (work.result_summary) rows.push(["결과", [work.result_summary]]);
+  if (work.verification !== undefined && work.verification !== null) rows.push(["품질 검사", [work.verification === 0 ? "통과" : "실패"]]);
+  const relationLabels = {depends_on: "선행 작업", fixes: "결함 수정 대상", extends: "확장 대상", supersedes: "대체 대상", related_to: "관련 작업"};
+  for (const [kind, ids] of Object.entries(work.relations || {})) {
+    if (ids.length) rows.push([relationLabels[kind] || kind, ids]);
+  }
   const list = node("dl", undefined, "facts");
   for (const [title, values] of rows) list.append(node("dt", title), ...values.map((value) => node("dd", value)));
   return list;
